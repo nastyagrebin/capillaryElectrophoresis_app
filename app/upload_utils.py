@@ -100,9 +100,10 @@ def try_merge_same_time(
             return None, f"Time length mismatch: {names[0]}={n0}, {nm}={ti.size}."
         if not np.allclose(t0, ti, rtol=rtol, atol=atol):
             return None, f"Time stamps differ between {names[0]} and {nm}; cannot merge."
-    out = pd.DataFrame({"time": t0})
+    cols = {"time": t0}
     for nm in names:
-        out[nm] = dfs_by_sample[nm]["intensity"].to_numpy()
+        cols[nm] = dfs_by_sample[nm]["intensity"].to_numpy()
+    out = pd.DataFrame(cols)
     return out, "OK"
 
 # ---- CSV Loader (supports narrow and wide) ----
