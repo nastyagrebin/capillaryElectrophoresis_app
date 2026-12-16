@@ -62,17 +62,22 @@ class AlignmentController:
         )
         self.finalize_btn      = pn.widgets.Button(name="Align curves", button_type="primary", disabled=True)
         
-        # Alignment Mode
+        # Alignment Mode (V3: default to Auto Elastic COW so heavy Bokeh anchor picking is only loaded when requested)
         self.align_mode = pn.widgets.RadioButtonGroup(
-            name="Alignment Mode", options=["Manual Targets", "Align to Reference", "Auto Elastic (COW)"], value="Manual Targets",
+            name="Alignment Mode", options=["Auto Elastic (COW)", "Align to Reference", "Manual Targets"], value="Auto Elastic (COW)",
             sizing_mode="stretch_width"
         )
-        self.reference_sample = pn.widgets.Select(name="Reference Sample", options=[], disabled=True)
+        self.reference_sample = pn.widgets.Select(name="Reference Sample (optional for COW)", options=[], disabled=False)
         self.use_mobility_chk = pn.widgets.Checkbox(name="Align in Mobility Space (1/t_m)", value=True)
         self.jacobian_preserve_chk = pn.widgets.Checkbox(name="Preserve Peak Area under Warp (Jacobian |dt/dtau|)", value=True)
         self.exclude_early_min = pn.widgets.FloatInput(name="Exclude early run (min)", value=2.0, start=0.0, step=0.5, width=165)
-        self.cow_segments = pn.widgets.IntInput(name="COW Segments", value=20, start=5, end=60, width=130, visible=False)
-        self.cow_slack = pn.widgets.IntInput(name="COW Max Slack", value=2, start=1, end=20, width=130, visible=False)
+        self.cow_segments = pn.widgets.IntInput(name="COW Segments", value=20, start=5, end=60, width=130, visible=True)
+        self.cow_slack = pn.widgets.IntInput(name="COW Max Slack", value=2, start=1, end=20, width=130, visible=True)
+        self.cow_exploratory_chk = pn.widgets.Checkbox(name="Exploratory COW (test on 10 random samples first)", value=True)
+        self.cow_resample_btn = pn.widgets.Button(name="Resample 10", button_type="default", width=110)
+        self.cow_apply_all_btn = pn.widgets.Button(name="Apply COW Parameters to ALL Samples", button_type="success", disabled=True)
+        self._cow_exploratory_keys: List[str] = []
+        self._is_exploratory_preview: bool = False
         self.distortion_md = pn.pane.Markdown("", sizing_mode="stretch_width")
         
         self.offset_slider = pn.widgets.FloatSlider(name="Vertical offset (picking)", start=0.0, end=10.0, step=0.5, value=0.0, sizing_mode="stretch_width")
@@ -120,6 +125,9 @@ class AlignmentController:
         self.use_sel_btn.on_click(self._on_use_selection)
         self.done_anchor_btn.on_click(self._on_done_anchor)
         self.finalize_btn.on_click(self._on_finalize)
+        self.cow_resample_btn.on_click(self._on_cow_resample)
+        self.cow_apply_all_btn.on_click(self._on_cow_apply_all)
+        self.cow_exploratory_chk.param.watch(self._update_visibility, "value")
         self.incorrect_samples.param.watch(self._on_incorrect_change, "value")
         self.set_sample_btn.on_click(self._on_set_sample)
         self.offset_slider.param.watch(lambda _: self._build_selection_figure(), "value")
@@ -133,11 +141,9 @@ class AlignmentController:
         self.selection_pane = TitledPlotPane(sizing_mode="stretch_width")
         self._figure_row_placeholder = pn.Row(self.selection_pane, sizing_mode="stretch_width")
         self._exports_row = pn.Row(pn.Column(self.csv_name, self.csv_download), sizing_mode="stretch_width")
-        self.section = pn.Column(
-            pn.pane.Markdown("## 3) Alignment"),
-            self.info,
-            pn.Row(pn.pane.Markdown("Load a preprocessed CSV directly:"), self.file_input),
-            pn.layout.Divider(),
+
+        self.anchor_section = pn.Column(
+            pn.pane.Markdown("### Anchor Selection (Bokeh Interactive)"),
             pn.Row(self.n_anchors_input, pn.Spacer(width=10), self.start_btn),
             pn.Row(self.use_sel_btn, pn.Spacer(width=10), self.done_anchor_btn),
             pn.pane.Markdown(
@@ -147,16 +153,26 @@ class AlignmentController:
             ),
             pn.Row(self.incorrect_samples, pn.Spacer(width=10), self.refine_sample, pn.Spacer(width=10), self.set_sample_btn),
             pn.Row(self.offset_slider, self.asinh_toggle),
-            pn.layout.Divider(),
-            pn.pane.Markdown("### Curves & anchor selection"),
             self._figure_row_placeholder,
+            sizing_mode="stretch_width",
+            visible=False,
+        )
+
+        self.cow_exploratory_row = pn.Row(self.cow_exploratory_chk, self.cow_resample_btn, visible=True)
+
+        self.section = pn.Column(
+            pn.pane.Markdown("## 3) Alignment"),
+            self.info,
+            pn.Row(pn.pane.Markdown("Load a preprocessed CSV directly:"), self.file_input),
             pn.layout.Divider(),
-            pn.pane.Markdown("### 3b) Alignment Strategy"),
+            pn.pane.Markdown("### Alignment Strategy"),
             self.align_mode,
             pn.Row(self.use_mobility_chk, self.jacobian_preserve_chk, self.exclude_early_min),
+            self.cow_exploratory_row,
             pn.Row(self.targets_input, self.reference_sample, self.cow_segments, self.cow_slack),
-            pn.Row(self.finalize_btn),
+            pn.Row(self.finalize_btn, pn.Spacer(width=10), self.cow_apply_all_btn),
             self.distortion_md,
+            self.anchor_section,
             pn.layout.Divider(),
             pn.pane.Markdown("### Aligned preview"),
             pn.Row(self.aligned_offset, self.aligned_asinh),
@@ -200,10 +216,18 @@ class AlignmentController:
         self._N = 0
         self._anchors_per_sample = {s: [] for s in self._samples}
         self.pseudotimes_df = None
+        self.aligned_Y_df = None
         self.aligned_fig = None
         self.aligned_pane.object = None
+        self._cow_exploratory_keys = []
+        self._is_exploratory_preview = False
+        self.cow_apply_all_btn.disabled = True
 
-        self._build_selection_figure()
+        # Only build heavy Bokeh anchor-selection plot if an anchor mode is active
+        if self.align_mode.value != "Auto Elastic (COW)":
+            self._build_selection_figure()
+        else:
+            self.selection_pane.object = None
 
         self.start_btn.disabled = False
         self.use_sel_btn.disabled = True
@@ -224,22 +248,53 @@ class AlignmentController:
 
         self.section.visible = True
         self.info.object = (
-            "Set the number of anchors, click **Start anchor selection**. For each anchor: "
-            "box-select a region and click **Use selected range for THIS anchor (all samples)**. "
-            "To correct outliers, pick **Samples needing correction**, then re-select and click "
-            "**Use selection for THIS sample**. When all anchors are placed, choose an **Alignment Strategy** below, then **Align curves**."
+            f"Loaded **{len(self._samples)}** samples. Defaulting to **Auto Elastic (COW)** alignment "
+            "(test parameters on 10 random samples first, then apply to ALL samples). Switch to **Align to Reference** "
+            "or **Manual Targets** only if you need manual Bokeh anchor picking."
         )
         self.status.object = ""
-        self.reference_sample.options = self._samples
+        self.reference_sample.options = ["(Cohort Median)"] + self._samples
+        self.reference_sample.value = "(Cohort Median)"
         self._update_visibility()
+
+    def _get_cow_exploratory_subset(self, resample: bool = False) -> Dict[str, pd.DataFrame]:
+        if len(self._samples) <= 10:
+            return self.input_by_sample
+        valid = [k for k in self._cow_exploratory_keys if k in self.input_by_sample]
+        if resample or len(valid) != 10:
+            rng = np.random.default_rng()
+            valid = list(rng.choice(self._samples, size=10, replace=False))
+            self._cow_exploratory_keys = valid
+        return {k: self.input_by_sample[k] for k in valid}
+
+    def _on_cow_resample(self, _=None):
+        if not self._samples:
+            return
+        self._get_cow_exploratory_subset(resample=True)
+        if self.align_mode.value == "Auto Elastic (COW)" and self.cow_exploratory_chk.value:
+            self._on_finalize()
+
+    def _on_cow_apply_all(self, _=None):
+        self._run_alignment(force_all=True)
 
     def _update_visibility(self, _=None):
         mode = self.align_mode.value
+        is_cow = (mode == "Auto Elastic (COW)")
         self.targets_input.visible = (mode == "Manual Targets")
         self.reference_sample.visible = (mode in ["Align to Reference", "Auto Elastic (COW)"])
         self.reference_sample.disabled = (mode == "Manual Targets")
-        self.cow_segments.visible = (mode == "Auto Elastic (COW)")
-        self.cow_slack.visible = (mode == "Auto Elastic (COW)")
+        self.cow_segments.visible = is_cow
+        self.cow_slack.visible = is_cow
+        self.cow_exploratory_row.visible = is_cow
+        self.cow_apply_all_btn.visible = is_cow
+        self.anchor_section.visible = not is_cow
+        if is_cow and self.cow_exploratory_chk.value and len(self._samples) > 10:
+            self.finalize_btn.name = "Test COW on 10 Samples"
+        else:
+            self.finalize_btn.name = "Align curves"
+        # Lazy-build Bokeh anchor-picking plot only when user switches into anchor mode
+        if not is_cow and self._samples and self.selection_pane.object is None:
+            self._build_selection_figure()
 
     # ---------- Figure ----------
     def _build_selection_figure(self):
@@ -508,6 +563,9 @@ class AlignmentController:
             return None
 
     def _on_finalize(self, _=None):
+        self._run_alignment(force_all=False)
+
+    def _run_alignment(self, force_all: bool = False):
         mode = self.align_mode.value
         try:
             import CEtools as cet
@@ -524,15 +582,27 @@ class AlignmentController:
         use_jac = bool(self.jacobian_preserve_chk.value)
         self.distortion_md.object = ""
 
-        P = pd.DataFrame(index=self.input_by_sample[self._samples[0]].index)  # pseudotimes_df
+        is_cow_expl = (
+            mode == "Auto Elastic (COW)"
+            and not force_all
+            and bool(self.cow_exploratory_chk.value)
+            and len(self._samples) > 10
+        )
+        self._is_exploratory_preview = is_cow_expl
+
+        active_samples = list(self._get_cow_exploratory_subset().keys()) if is_cow_expl else list(self._samples)
+        active_dict = {s: self.input_by_sample[s] for s in active_samples}
+
+        P = pd.DataFrame(index=self.input_by_sample[active_samples[0]].index)  # pseudotimes_df
         Y_cols = {}  # will become norm_df columns
         distortions = {}
 
         if mode == "Auto Elastic (COW)":
-            ref_s = self.reference_sample.value if self.reference_sample.value in self._samples else None
+            ref_val = self.reference_sample.value
+            ref_s = ref_val if (ref_val in active_dict) else None
             excl_min = float(self.exclude_early_min.value or 0.0)
             P_cow, distortions = cet.auto_cow_align(
-                self.input_by_sample,
+                active_dict,
                 ref_sample=ref_s,
                 n_segments=int(self.cow_segments.value),
                 max_slack=int(self.cow_slack.value),
@@ -540,8 +610,8 @@ class AlignmentController:
                 exclude_early_min=excl_min,
             )
             P = P_cow.copy()
-            for s in self._samples:
-                y_clean = self.input_by_sample[s]["intensity"].to_numpy(dtype=float)
+            for s in active_samples:
+                y_clean = active_dict[s]["intensity"].to_numpy(dtype=float)
                 if use_jac:
                     y_clean = cet.jacobian_area_preserve(t, y_clean, P[s].to_numpy(dtype=float), normalize_scale=True)
                 Y_cols[s] = y_clean
@@ -601,7 +671,7 @@ class AlignmentController:
                 distortions[s] = float(np.nanmean(np.abs(dtau / med_dtau - 1.0)))
 
         self.pseudotimes_df = P.copy()
-        self.aligned_Y_df = pd.DataFrame({s: Y_cols[s] for s in self._samples}, index=P.index)
+        self.aligned_Y_df = pd.DataFrame({s: Y_cols[s] for s in active_samples}, index=P.index)
 
         if distortions:
             med_d = float(np.median(list(distortions.values())))
@@ -611,11 +681,21 @@ class AlignmentController:
                 summary += f" High-warp samples (inspect capillary/anchors): {', '.join(flagged[:8])}."
             self.distortion_md.object = summary
 
+        if is_cow_expl:
+            self.cow_apply_all_btn.disabled = False
+            self.csv_download.disabled = True
+            self._on_aligned_display_change()
+            self.status.object = ok(
+                f"Exploratory COW alignment complete on **{len(active_samples)} / {len(self._samples)}** random samples. "
+                "Inspect the aligned preview & distortion QC, then click **Apply COW Parameters to ALL Samples**."
+            )
+            return
+
         # B) Build aligned dataset on a common pseudotime grid (for preview/export)
         Npts = len(t)
         grid = np.linspace(0.0, 1.0, Npts)
         aligned_by_sample = {}
-        for s in self._samples:
+        for s in active_samples:
             pseudo = P[s].to_numpy()
             y = Y_cols[s]
 
@@ -650,9 +730,10 @@ class AlignmentController:
 
         # Enable CSV export/Display
         self._on_aligned_display_change()
+        self.cow_apply_all_btn.disabled = False
         self.csv_download.disabled = False
         self.export_status.object = ok("CSV export is ready. Use the **Save** tool in the toolbar for images.")
-        self.status.object = ok(f"Alignment complete ({mode}). You can export pseudotimes or proceed.")
+        self.status.object = ok(f"Alignment complete ({mode}, ALL {len(active_samples)} samples). You can export pseudotimes or proceed.")
 
     def _on_aligned_display_change(self):
         if self.pseudotimes_df is None:
@@ -664,6 +745,32 @@ class AlignmentController:
         # Determine which samples to actually plot (those present in pseudotimes_df)
         samples_to_plot = [s for s in self._samples if s in self.pseudotimes_df.columns]
         n_plotted = len(samples_to_plot)
+        expl_tag = f" (Exploratory: {n_plotted}/{len(self._samples)})" if self._is_exploratory_preview else ""
+        title_str = f"Aligned chromatograms{expl_tag}"
+
+        # V3: Use lightweight Matplotlib when > 10 samples to avoid heavy Bokeh rendering
+        if n_plotted > 10:
+            aligned_dict = {}
+            for s in samples_to_plot:
+                pseudo = self.pseudotimes_df[s].to_numpy()
+                if hasattr(self, "aligned_Y_df") and self.aligned_Y_df is not None and s in self.aligned_Y_df.columns:
+                    y = self.aligned_Y_df[s].to_numpy().copy()
+                else:
+                    y = self.input_by_sample[s]["intensity"].to_numpy().copy()
+                aligned_dict[s] = pd.DataFrame({"pseudotime": pseudo, "intensity": y})
+            fig = common_plot.plot_multi_mpl(
+                aligned_dict,
+                title=title_str,
+                xlab="pseudotime",
+                ylab="fluorescence (asinh)" if ash else "fluorescence (raw)",
+                offset=off,
+                asinh=ash,
+                line_width=1.3,
+                x_range=(0.0, 1.0),
+            )
+            self.aligned_fig = fig
+            self.aligned_pane.object = fig
+            return
 
         # Calculate height: 500px for the chart + 30px per legend row below
         ncols = 6
@@ -673,7 +780,7 @@ class AlignmentController:
         total_height = plot_area_height + legend_height
 
         fig = bokeh.plotting.figure(
-            height=total_height, sizing_mode="stretch_width", title="Aligned chromatograms",
+            height=total_height, sizing_mode="stretch_width", title=title_str,
             x_axis_label="pseudotime", 
             y_axis_label="fluorescence (asinh)" if ash else "fluorescence (raw)",
             x_range=(0.0, 1.0),

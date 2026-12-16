@@ -406,7 +406,8 @@ def _render_plot(*_):
             pass
             
     fig = make_preview_plot(samples, minutes=prefer_minutes.value, offset=offset_slider.value, asinh=asinh_toggle.value, title="Chromatograph(s) preview")
-    fig.output_backend = "svg" if upload_svg_export.value else "canvas"
+    if hasattr(fig, "output_backend"):
+        fig.output_backend = "svg" if upload_svg_export.value else "canvas"
     plot_pane.object = fig
     apply_export_prefix_to_pane(plot_pane, global_export_prefix.value, "")
     state.last_fig = fig
@@ -818,7 +819,8 @@ def _render_control_plot(*_):
             pass
             
     fig = make_preview_plot(samples, minutes=control_prefer_minutes.value, offset=control_offset_slider.value, asinh=control_asinh_toggle.value, title="Control Chromatograph(s) preview")
-    fig.output_backend = "svg" if control_svg_export.value else "canvas"
+    if hasattr(fig, "output_backend"):
+        fig.output_backend = "svg" if control_svg_export.value else "canvas"
     control_plot_pane.object = fig
     apply_export_prefix_to_pane(control_plot_pane, global_export_prefix.value, "")
     state.control_last_fig = fig

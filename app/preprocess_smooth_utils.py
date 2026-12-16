@@ -140,7 +140,8 @@ class SmoothController:
         b = plot_multi(inp_disp, f"Before smoothing (input){sub_note}", offset=off, asinh=ash)
         a = plot_multi(out_disp, f"After smoothing{sub_note}", offset=off, asinh=ash)
 
-        a.x_range = b.x_range; a.y_range = b.y_range
+        if hasattr(b, "x_range") and hasattr(a, "x_range"):
+            a.x_range = b.x_range; a.y_range = b.y_range
         self.before_pane.object = b; self.after_pane.object = a
 
         if self.preview_smoothed_by_sample or self.smoothed_by_sample:

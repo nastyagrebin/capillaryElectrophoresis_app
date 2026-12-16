@@ -164,8 +164,9 @@ class DespikeController:
         p_before = plot_multi(inp_disp, f"Before: original{sub_note}", offset=off, asinh=ash)
         p_after = plot_multi(out_disp, f"After: despiked{sub_note}", offset=off, asinh=ash)
 
-        p_after.x_range = p_before.x_range
-        p_after.y_range = p_before.y_range
+        if hasattr(p_before, "x_range") and hasattr(p_after, "x_range"):
+            p_after.x_range = p_before.x_range
+            p_after.y_range = p_before.y_range
         self.before_pane.object = p_before
         self.after_pane.object = p_after
 

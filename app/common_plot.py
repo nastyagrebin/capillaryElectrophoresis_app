@@ -19,9 +19,12 @@ class TitledPlotPane(pn.viewable.Viewer):
     def __init__(self, object=None, default_title="Plot", **params):
         super().__init__(object=object, **params)
         self.title_input = pn.widgets.TextInput(name="Plot Title", value=default_title, sizing_mode="stretch_width")
-        self.bokeh_pane = pn.pane.Bokeh(object=self.object)
+        self.bokeh_pane = pn.pane.Bokeh(object=None)
+        self.mpl_pane = pn.pane.Matplotlib(object=None, tight=True, dpi=115, sizing_mode="stretch_width")
         self._layout = pn.Column(self.title_input, self.bokeh_pane, sizing_mode=self.sizing_mode)
         self.title_input.param.watch(self._update_title, "value")
+        if self.object is not None:
+            self._update_object()
 
     def __panel__(self):
         return self._layout
@@ -29,12 +32,38 @@ class TitledPlotPane(pn.viewable.Viewer):
     def select(self, selector=None):
         return self._layout.select(selector)
 
+    @staticmethod
+    def _is_mpl_figure(obj) -> bool:
+        if obj is None:
+            return False
+        try:
+            from matplotlib.figure import Figure as MplFigure
+            return isinstance(obj, MplFigure)
+        except Exception:
+            return False
+
     @param.depends("object", watch=True)
     def _update_object(self):
+        if self._is_mpl_figure(self.object):
+            self.bokeh_pane.object = None
+            self.mpl_pane.object = self.object
+            self._layout.objects = [self.title_input, self.mpl_pane]
+            if self.object.axes:
+                cur_t = self.object.axes[0].get_title()
+                if cur_t and not getattr(self, "_user_edited", False):
+                    self._updating_from_object = True
+                    try:
+                        self.title_input.value = cur_t
+                    finally:
+                        self._updating_from_object = False
+            self._update_title()
+            return
+
+        self.mpl_pane.object = None
         self.bokeh_pane.object = self.object
+        self._layout.objects = [self.title_input, self.bokeh_pane]
         if self.object is not None:
             title = getattr(self.object, "title", None)
-            # If the user hasn't typed anything yet, or we're initializing, use the plot's default
             if title and hasattr(title, "text"):
                 if not getattr(self, "_user_edited", False):
                     self._updating_from_object = True
@@ -47,6 +76,14 @@ class TitledPlotPane(pn.viewable.Viewer):
     def _update_title(self, event=None):
         if event is not None and not getattr(self, "_updating_from_object", False):
             self._user_edited = True
+        if self._is_mpl_figure(self.object):
+            if self.object.axes:
+                self.object.axes[0].set_title(
+                    self.title_input.value,
+                    fontsize=11, fontweight="bold", fontfamily="sans-serif", color="#333333"
+                )
+                self.mpl_pane.param.trigger("object")
+            return
         fig = self.bokeh_pane.object
         if fig and getattr(fig, "title", None) and hasattr(fig.title, "text"):
             fig.title.text = self.title_input.value
@@ -228,8 +265,75 @@ def _extract_t_y(df: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray]:
 
     return np.asarray(t, dtype=float), np.asarray(y, dtype=float)
 
-def make_preview_plot(samples_to_df: Dict[str, pd.DataFrame], *, minutes: bool, offset: float, title: str, asinh: bool = False) -> bokeh.plotting.Figure:
+def plot_multi_mpl(
+    samples_to_df: Dict[str, pd.DataFrame],
+    title: str,
+    *,
+    xlab: str = "time (min)",
+    ylab: str = "fluorescence (raw)",
+    offset: float = 0.0,
+    asinh: bool = False,
+    line_width: float = 1.2,
+    x_range: Tuple[float, float] | None = None,
+):
+    """Fast Matplotlib multi-trace electropherogram plot for >10 samples, preserving Bokeh styling conventions."""
+    from matplotlib.figure import Figure
+
     n_samples = len(samples_to_df)
+    colors = _palette(max(1, n_samples))
+    show_legend = (n_samples <= 36)
+    ncols = 6
+    legend_rows = math.ceil(n_samples / ncols) if (show_legend and n_samples > 0) else 0
+    fig_h = 4.6 + legend_rows * 0.28
+
+    fig = Figure(figsize=(10.5, fig_h), dpi=115)
+    ax = fig.add_subplot(111)
+    ax.set_facecolor("white")
+
+    for i, (sample, df) in enumerate(samples_to_df.items()):
+        t, y = _extract_t_y(df)
+        if asinh:
+            y = np.arcsinh(y)
+        y = y - i * offset
+        lbl = str(sample)[:12] if show_legend else None
+        ax.plot(t, y, color=colors[i % len(colors)], linewidth=line_width, alpha=0.85, label=lbl)
+
+    if x_range is not None:
+        ax.set_xlim(x_range[0], x_range[1])
+
+    ax.set_title(title, fontsize=11, fontweight="bold", fontfamily="sans-serif", color="#333333")
+    ax.set_xlabel(xlab, fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+    ax.set_ylabel(ylab, fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+    ax.grid(False)
+    ax.tick_params(labelsize=9, colors="#333333")
+    for spine in ax.spines.values():
+        spine.set_color("#cccccc")
+        spine.set_linewidth(0.8)
+
+    if show_legend and n_samples > 0:
+        ax.legend(
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.14),
+            ncol=ncols,
+            frameon=False,
+            fontsize=8,
+        )
+    elif n_samples > 36:
+        ax.text(
+            0.99, 0.98, f"Showing {n_samples} traces (legend omitted for clarity)",
+            transform=ax.transAxes, ha="right", va="top",
+            fontsize=8.5, color="#64748b", style="italic",
+        )
+    return fig
+
+
+def make_preview_plot(samples_to_df: Dict[str, pd.DataFrame], *, minutes: bool, offset: float, title: str, asinh: bool = False, force_bokeh: bool = False):
+    n_samples = len(samples_to_df)
+    xlab = "time (min)" if minutes else "time (s)"
+    ylab = "fluorescence (asinh)" if asinh else "fluorescence (raw)"
+    if n_samples > 10 and not force_bokeh:
+        return plot_multi_mpl(samples_to_df, title=title, xlab=xlab, ylab=ylab, offset=offset, asinh=asinh, line_width=1.4)
+
     ncols = 6
     # 500px for the chart + 30px per legend row below it
     legend_rows = math.ceil(n_samples / ncols) if n_samples > 0 else 1
@@ -240,8 +344,8 @@ def make_preview_plot(samples_to_df: Dict[str, pd.DataFrame], *, minutes: bool, 
         title=title,
         height=total_height,
         sizing_mode="stretch_width",
-        x_axis_label="time (min)" if minutes else "time (s)",
-        y_axis_label="fluorescence (asinh)" if asinh else "fluorescence (raw)",
+        x_axis_label=xlab,
+        y_axis_label=ylab,
         tools="pan,wheel_zoom,box_zoom,reset,save,hover",
     )
     
@@ -265,13 +369,16 @@ def make_preview_plot(samples_to_df: Dict[str, pd.DataFrame], *, minutes: bool, 
     p.ygrid.grid_line_color = None
     return p
 
-def plot_multi(samples_to_df: Dict[str, pd.DataFrame], title: str, *, xlab="time", ylab=None, offset=0.0, asinh=False, line_width=1, minutes=True) -> bokeh.plotting.Figure:
+def plot_multi(samples_to_df: Dict[str, pd.DataFrame], title: str, *, xlab="time", ylab=None, offset=0.0, asinh=False, line_width=1, minutes=True, force_bokeh: bool = False):
     n_samples = len(samples_to_df)
     if ylab is None:
         ylab = "fluorescence (asinh)" if asinh else "fluorescence (raw)"
     
     if xlab == "time":
         xlab = "time (min)" if minutes else "time (s)"
+
+    if n_samples > 10 and not force_bokeh:
+        return plot_multi_mpl(samples_to_df, title=title, xlab=xlab, ylab=ylab, offset=offset, asinh=asinh, line_width=max(1.0, float(line_width)))
 
     ncols = 6
     # 500px for the chart + 30px per legend row below it

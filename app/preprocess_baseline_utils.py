@@ -146,14 +146,14 @@ class BaselineController:
         self.baseline_start.visible = m.startswith("Fixed Window")
         self.baseline_end.visible = m.startswith("Fixed Window")
 
-    def _build_linked_pair(self, left: Dict[str, pd.DataFrame], right: Dict[str, pd.DataFrame]) -> Tuple[bokeh.plotting.Figure, bokeh.plotting.Figure]:
+    def _build_linked_pair(self, left: Dict[str, pd.DataFrame], right: Dict[str, pd.DataFrame]):
         off = self.preproc_offset.value
         ash = self.asinh_toggle.value
         p1 = plot_multi(left, "Before: original", offset=off, asinh=ash)
         p2 = plot_multi(right, "After: baseline-subtracted", offset=off, asinh=ash)
-        # link ranges
-        p2.x_range = p1.x_range
-        p2.y_range = p1.y_range
+        if hasattr(p1, "x_range") and hasattr(p2, "x_range"):
+            p2.x_range = p1.x_range
+            p2.y_range = p1.y_range
         return p1, p2
 
     # --- actions ---
@@ -230,8 +230,12 @@ class BaselineController:
 
         p_before, p_after = self._build_linked_pair(inp_disp, out_disp)
         if sub_note:
-            p_before.title.text = f"Before: original{sub_note}"
-            p_after.title.text = f"After: baseline-subtracted{sub_note}"
+            if hasattr(p_before, "title") and hasattr(p_before.title, "text"):
+                p_before.title.text = f"Before: original{sub_note}"
+                p_after.title.text = f"After: baseline-subtracted{sub_note}"
+            elif hasattr(p_before, "axes") and p_before.axes:
+                p_before.axes[0].set_title(f"Before: original{sub_note}", fontsize=11, fontweight="bold")
+                p_after.axes[0].set_title(f"After: baseline-subtracted{sub_note}", fontsize=11, fontweight="bold")
         self.before_pane.object = p_before
         self.after_pane.object = p_after
 
