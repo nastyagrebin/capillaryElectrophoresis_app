@@ -19,6 +19,10 @@ class SmoothController:
     def __init__(self):
         self.input_by_sample: Dict[str, pd.DataFrame] = {}
         self.smoothed_by_sample: Dict[str, pd.DataFrame] = {}
+        self.preview_input_by_sample: Dict[str, pd.DataFrame] = {}
+        self.preview_smoothed_by_sample: Dict[str, pd.DataFrame] = {}
+        self.exploratory_mode: bool = True
+        self.exploratory_keys: list = []
 
         self.window = pn.widgets.IntSlider(name="Savgol window (odd)", start=5, end=101, step=2, value=11)
         self.poly = pn.widgets.IntSlider(name="Polyorder", start=2, end=5, step=1, value=3)
@@ -90,36 +94,64 @@ class SmoothController:
         if self.input_by_sample:
             self._update_plots()
 
-    def _calculate_smoothing(self):
+    def _get_preview_input(self) -> Dict[str, pd.DataFrame]:
+        if not self.input_by_sample:
+            return {}
+        if not self.exploratory_mode or len(self.input_by_sample) <= 10:
+            return self.input_by_sample
+        valid = [k for k in self.exploratory_keys if k in self.input_by_sample]
+        if not valid:
+            rng = np.random.default_rng()
+            valid = list(rng.choice(list(self.input_by_sample.keys()), size=10, replace=False))
+            self.exploratory_keys = valid
+        return {k: self.input_by_sample[k] for k in valid}
+
+    def _run_smoothing_on(self, src_dict: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
+        W, P, D = int(self.window.value), int(self.poly.value), int(self.deriv_slider.value)
+        out: Dict[str, pd.DataFrame] = {}
+        for s, df in src_dict.items():
+            y = df["intensity"].to_numpy(dtype=float)
+            y2 = self._safe_savgol(y, window=W, poly=P, deriv=D)
+            out[s] = pd.DataFrame({"time": df["time"].to_numpy(), "intensity": y2})
+        return out
+
+    def _calculate_smoothing(self, apply_all: bool = False):
         if not self.input_by_sample:
             self.status.object = warn("No input for smoothing. Apply despiked data first.")
             return
-        W, P, D = int(self.window.value), int(self.poly.value), int(self.deriv_slider.value)
-        self.smoothed_by_sample.clear()
-        for s, df in self.input_by_sample.items():
-            y = df["intensity"].to_numpy(dtype=float)
-            y2 = self._safe_savgol(y, window=W, poly=P, deriv=D)
-            self.smoothed_by_sample[s] = pd.DataFrame({"time": df["time"].to_numpy(), "intensity": y2})
+        if apply_all or not self.exploratory_mode or len(self.input_by_sample) <= 10:
+            self.smoothed_by_sample = self._run_smoothing_on(self.input_by_sample)
+            self.preview_input_by_sample = self._get_preview_input()
+            self.preview_smoothed_by_sample = {k: self.smoothed_by_sample[k] for k in self.preview_input_by_sample}
+        else:
+            self.preview_input_by_sample = self._get_preview_input()
+            self.preview_smoothed_by_sample = self._run_smoothing_on(self.preview_input_by_sample)
+            self.smoothed_by_sample = {}
 
     def _update_plots(self):
         if not self.input_by_sample:
             return
         off = self.preproc_offset.value
         ash = self.asinh_toggle.value
-        b = plot_multi(self.input_by_sample, "Before smoothing (input)", offset=off, asinh=ash)
-        
-        current_out = self.smoothed_by_sample if self.smoothed_by_sample else self.input_by_sample
-        a = plot_multi(current_out, "After smoothing", offset=off, asinh=ash)
-        
+        inp_disp = self.preview_input_by_sample if self.preview_input_by_sample else self._get_preview_input()
+        out_disp = self.preview_smoothed_by_sample if self.preview_smoothed_by_sample else (self.smoothed_by_sample if self.smoothed_by_sample else inp_disp)
+        sub_note = f" ({len(inp_disp)}/{len(self.input_by_sample)} exploratory)" if len(inp_disp) < len(self.input_by_sample) else ""
+
+        b = plot_multi(inp_disp, f"Before smoothing (input){sub_note}", offset=off, asinh=ash)
+        a = plot_multi(out_disp, f"After smoothing{sub_note}", offset=off, asinh=ash)
+
         a.x_range = b.x_range; a.y_range = b.y_range
         self.before_pane.object = b; self.after_pane.object = a
-        
-        if self.smoothed_by_sample:
+
+        if self.preview_smoothed_by_sample or self.smoothed_by_sample:
             self.apply_btn.disabled = False
-            self.export_btn.disabled = False
-            self.export_status.object = ok("Smoothed data ready to export.")
+            self.export_btn.disabled = not bool(self.smoothed_by_sample)
+            if self.smoothed_by_sample:
+                self.export_status.object = ok("Smoothed data ready to export.")
             if int(self.deriv_slider.value) > 0:
                 self.status.object = warn("Smoothing preview updated (derivative mode produces signed traces — avoid zero-clipping or direct NMF).")
+            elif sub_note:
+                self.status.object = ok(f"Exploratory smoothing preview updated ({len(inp_disp)}/{len(self.input_by_sample)} samples). Click 'Apply smoothed data' to apply to ALL {len(self.input_by_sample)} samples.")
             else:
                 self.status.object = ok("Smoothing preview updated.")
 

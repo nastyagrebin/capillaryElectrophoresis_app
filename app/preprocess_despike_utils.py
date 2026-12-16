@@ -20,6 +20,10 @@ class DespikeController:
         # I/O datasets
         self.input_by_sample: Dict[str, pd.DataFrame] = {}
         self.output_by_sample: Dict[str, pd.DataFrame] = {}
+        self.preview_input_by_sample: Dict[str, pd.DataFrame] = {}
+        self.preview_output_by_sample: Dict[str, pd.DataFrame] = {}
+        self.exploratory_mode: bool = True
+        self.exploratory_keys: list = []
 
         # Widgets (parameters)
         self.window = pn.widgets.IntSlider(name="Neighborhood window (odd)", start=3, end=101, step=2, value=5, width=260)
@@ -107,15 +111,23 @@ class DespikeController:
         if self.input_by_sample:
             self._update_plots()
 
-    def _calculate_despiking(self):
+    def _get_preview_input(self) -> Dict[str, pd.DataFrame]:
         if not self.input_by_sample:
-            self.status.object = "No input data. Convert files and unlock preprocessing first."
-            return
+            return {}
+        if not self.exploratory_mode or len(self.input_by_sample) <= 10:
+            return self.input_by_sample
+        valid = [k for k in self.exploratory_keys if k in self.input_by_sample]
+        if not valid:
+            rng = np.random.default_rng()
+            valid = list(rng.choice(list(self.input_by_sample.keys()), size=10, replace=False))
+            self.exploratory_keys = valid
+        return {k: self.input_by_sample[k] for k in valid}
+
+    def _run_despiking_on(self, src_dict: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
         z = float(self.z_thresh.value)
         w = int(self.window.value) | 1  # force odd
-
         out: Dict[str, pd.DataFrame] = {}
-        for nm, df in self.input_by_sample.items():
+        for nm, df in src_dict.items():
             t = df["time"].to_numpy()
             y = df["intensity"].to_numpy()
             try:
@@ -124,38 +136,58 @@ class DespikeController:
                 self.status.object = f"Despike failed for {nm}: {e}"
                 y2 = y
             out[nm] = pd.DataFrame({"time": t, "intensity": y2})
-        self.output_by_sample = out
+        return out
+
+    def _calculate_despiking(self, apply_all: bool = False):
+        if not self.input_by_sample:
+            self.status.object = "No input data. Convert files and unlock preprocessing first."
+            return
+        if apply_all or not self.exploratory_mode or len(self.input_by_sample) <= 10:
+            self.output_by_sample = self._run_despiking_on(self.input_by_sample)
+            self.preview_input_by_sample = self._get_preview_input()
+            self.preview_output_by_sample = {k: self.output_by_sample[k] for k in self.preview_input_by_sample}
+        else:
+            self.preview_input_by_sample = self._get_preview_input()
+            self.preview_output_by_sample = self._run_despiking_on(self.preview_input_by_sample)
+            self.output_by_sample = {}
 
     def _update_plots(self):
         if not self.input_by_sample:
             return
-            
+
         off = self.preproc_offset.value
         ash = self.asinh_toggle.value
-        p_before = plot_multi(self.input_by_sample, "Before: original", offset=off, asinh=ash)
-        
-        # If we have calculated output, show it; else show input in 'after' pane too
-        current_out = self.output_by_sample if self.output_by_sample else self.input_by_sample
-        p_after = plot_multi(current_out, "After: despiked", offset=off, asinh=ash)
-        
+        inp_disp = self.preview_input_by_sample if self.preview_input_by_sample else self._get_preview_input()
+        out_disp = self.preview_output_by_sample if self.preview_output_by_sample else (self.output_by_sample if self.output_by_sample else inp_disp)
+        sub_note = f" ({len(inp_disp)}/{len(self.input_by_sample)} exploratory)" if len(inp_disp) < len(self.input_by_sample) else ""
+
+        p_before = plot_multi(inp_disp, f"Before: original{sub_note}", offset=off, asinh=ash)
+        p_after = plot_multi(out_disp, f"After: despiked{sub_note}", offset=off, asinh=ash)
+
         p_after.x_range = p_before.x_range
         p_after.y_range = p_before.y_range
         self.before_pane.object = p_before
         self.after_pane.object = p_after
 
-        if self.output_by_sample:
+        if self.preview_output_by_sample or self.output_by_sample:
             self.apply_btn.disabled = False
-            self.export_btn.disabled = False
-            self.export_status.object = ok("Ready to export despiked CSV.")
-            self.status.object = "Preview updated. If satisfied, click 'Apply despiked data' to continue."
+            self.export_btn.disabled = not bool(self.output_by_sample)
+            if self.output_by_sample:
+                self.export_status.object = ok("Ready to export despiked CSV.")
+            if sub_note:
+                self.status.object = f"Exploratory preview updated ({len(inp_disp)}/{len(self.input_by_sample)} samples). Click 'Apply despiked data' to apply to ALL {len(self.input_by_sample)} samples."
+            else:
+                self.status.object = "Preview updated. If satisfied, click 'Apply despiked data' to continue."
 
     def _on_apply(self, _=None):
-        if not self.output_by_sample:
-            self._on_preview_btn_click()
-            if not self.output_by_sample:
-                self.status.object = "Nothing to apply."
-                return
-        self.status.object = "Despiked data applied."
+        if not self.input_by_sample:
+            self.status.object = "Nothing to apply."
+            return
+        if len(self.output_by_sample) < len(self.input_by_sample):
+            self._calculate_despiking(apply_all=True)
+        self.export_btn.disabled = False
+        self.export_status.object = ok(f"Ready to export despiked CSV ({len(self.output_by_sample)} samples).")
+        self.status.object = ok(f"Despiked data applied to ALL {len(self.output_by_sample)} samples.")
 
     def _on_skip(self, _=None):
         if not self.input_by_sample:

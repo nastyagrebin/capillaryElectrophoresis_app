@@ -67,6 +67,10 @@ class BaselineController:
     """
     input_by_sample: Dict[str, pd.DataFrame] = field(default_factory=dict)
     output_by_sample: Dict[str, pd.DataFrame] = field(default_factory=dict)
+    preview_input_by_sample: Dict[str, pd.DataFrame] = field(default_factory=dict)
+    preview_output_by_sample: Dict[str, pd.DataFrame] = field(default_factory=dict)
+    exploratory_mode: bool = True
+    exploratory_keys: list = field(default_factory=list)
 
     # UI
     preview_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Show baseline subtraction preview", button_type="primary", disabled=True))
@@ -161,10 +165,19 @@ class BaselineController:
         if self.input_by_sample:
             self._update_plots()
 
-    def _calculate_baseline(self):
+    def _get_preview_input(self) -> Dict[str, pd.DataFrame]:
         if not self.input_by_sample:
-            self.status.object = warn("No input data. Apply or skip smoothing first.")
-            return
+            return {}
+        if not self.exploratory_mode or len(self.input_by_sample) <= 10:
+            return self.input_by_sample
+        valid = [k for k in self.exploratory_keys if k in self.input_by_sample]
+        if not valid:
+            rng = np.random.default_rng()
+            valid = list(rng.choice(list(self.input_by_sample.keys()), size=10, replace=False))
+            self.exploratory_keys = valid
+        return {k: self.input_by_sample[k] for k in valid}
+
+    def _run_baseline_on(self, src_dict: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
         method = self.baseline_method.value
         lam = 10.0 ** float(self.log10_lam.value)
         p_val = float(self.asls_p.value)
@@ -176,7 +189,7 @@ class BaselineController:
             import CEtools as cet
         except Exception:
             cet = None
-        for nm, df in self.input_by_sample.items():
+        for nm, df in src_dict.items():
             t = df["time"].to_numpy(dtype=float)
             y = df["intensity"].to_numpy(dtype=float)
             if method.startswith("arPLS") and cet is not None and hasattr(cet, "baseline_arpls"):
@@ -193,32 +206,55 @@ class BaselineController:
             if self.clip_negatives.value:
                 z = np.maximum(z, 0.0)
             out[nm] = pd.DataFrame({"time": t, "intensity": z})
-        self.output_by_sample = out
+        return out
+
+    def _calculate_baseline(self, apply_all: bool = False):
+        if not self.input_by_sample:
+            self.status.object = warn("No input data. Apply or skip smoothing first.")
+            return
+        if apply_all or not self.exploratory_mode or len(self.input_by_sample) <= 10:
+            self.output_by_sample = self._run_baseline_on(self.input_by_sample)
+            self.preview_input_by_sample = self._get_preview_input()
+            self.preview_output_by_sample = {k: self.output_by_sample[k] for k in self.preview_input_by_sample}
+        else:
+            self.preview_input_by_sample = self._get_preview_input()
+            self.preview_output_by_sample = self._run_baseline_on(self.preview_input_by_sample)
+            self.output_by_sample = {}
 
     def _update_plots(self):
         if not self.input_by_sample:
             return
-        p_before, p_after = self._build_linked_pair(self.input_by_sample, 
-                                                    self.output_by_sample if self.output_by_sample else self.input_by_sample)
+        inp_disp = self.preview_input_by_sample if self.preview_input_by_sample else self._get_preview_input()
+        out_disp = self.preview_output_by_sample if self.preview_output_by_sample else (self.output_by_sample if self.output_by_sample else inp_disp)
+        sub_note = f" ({len(inp_disp)}/{len(self.input_by_sample)} exploratory)" if len(inp_disp) < len(self.input_by_sample) else ""
+
+        p_before, p_after = self._build_linked_pair(inp_disp, out_disp)
+        if sub_note:
+            p_before.title.text = f"Before: original{sub_note}"
+            p_after.title.text = f"After: baseline-subtracted{sub_note}"
         self.before_pane.object = p_before
         self.after_pane.object = p_after
 
-        if self.output_by_sample:
+        if self.preview_output_by_sample or self.output_by_sample:
             self.apply_btn.disabled = False
             self.skip_btn.disabled = False
-            self.export_btn.disabled = False
-            self.export_status.object = ok("Ready to export baseline-subtracted CSV.")
-            self.status.object = ok("Baseline preview updated.")
+            self.export_btn.disabled = not bool(self.output_by_sample)
+            if self.output_by_sample:
+                self.export_status.object = ok("Ready to export baseline-subtracted CSV.")
+            if sub_note:
+                self.status.object = ok(f"Exploratory baseline preview updated ({len(inp_disp)}/{len(self.input_by_sample)} samples). Click 'Apply baseline subtraction' to apply to ALL {len(self.input_by_sample)} samples.")
+            else:
+                self.status.object = ok("Baseline preview updated.")
 
     def _on_apply(self, _=None):
-        if not self.output_by_sample:
-            # create from current slider setting if preview not pressed
-            self._on_preview_btn_click()
-            if not self.output_by_sample:
-                self.status.object = warn("Nothing to apply.")
-                return
-        self.status.object = ok("Baseline subtraction applied.")
-        # leave self.output_by_sample as the stage output; app will pick it up
+        if not self.input_by_sample:
+            self.status.object = warn("Nothing to apply.")
+            return
+        if len(self.output_by_sample) < len(self.input_by_sample):
+            self._calculate_baseline(apply_all=True)
+        self.export_btn.disabled = False
+        self.export_status.object = ok(f"Ready to export baseline-subtracted CSV ({len(self.output_by_sample)} samples).")
+        self.status.object = ok(f"Baseline subtraction applied to ALL {len(self.output_by_sample)} samples.")
 
     def _on_skip(self, _=None):
         # pass-through without plotting

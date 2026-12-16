@@ -1223,18 +1223,57 @@ def _goto_alignment_with_current(note: str = "") -> None:
         bridge_status.object = warn(f"Failed to pass data to Alignment: {e!s}")
 
 # ===================== Wiring =====================
+# ===================== Shared Preprocessing Exploratory Mode (10 random samples) =====================
+preproc_exploratory_chk = pn.widgets.Checkbox(
+    name="Exploratory mode (10 random samples across all preprocessing steps)",
+    value=True,
+)
+preproc_resample_btn = pn.widgets.Button(name="Resample 10", button_type="default", width=120)
+preproc_exploratory_status = pn.pane.Markdown("", sizing_mode="stretch_width")
+state._preproc_exploratory_keys = []
+
+def _sync_preproc_exploratory(resample: bool = False):
+    all_keys = list(state.current_by_sample.keys()) if state.current_by_sample else []
+    enabled = bool(preproc_exploratory_chk.value)
+    if enabled and len(all_keys) > 10:
+        valid = [k for k in state._preproc_exploratory_keys if k in all_keys]
+        if resample or len(valid) != 10:
+            rng = np.random.default_rng()
+            valid = list(rng.choice(all_keys, size=10, replace=False))
+            state._preproc_exploratory_keys = valid
+        keys = valid
+        preproc_exploratory_status.object = f"_Exploratory preview active: showing **10 / {len(all_keys)}** random samples across Despike, Smooth, Baseline & Normalization. Clicking **Apply** at any step runs on ALL {len(all_keys)} samples._"
+    else:
+        keys = all_keys
+        preproc_exploratory_status.object = f"_Full-cohort preview active ({len(all_keys)} samples)._" if all_keys else ""
+
+    for ctrl in (despike_ctrl, smooth_ctrl, baseline_ctrl):
+        ctrl.exploratory_mode = enabled
+        ctrl.exploratory_keys = list(keys)
+
+    norm_ctrl.exploratory_chk.value = enabled
+    norm_ctrl._exploratory_keys = list(keys)
+    if norm_ctrl.current_by_sample:
+        norm_ctrl._render_before_fig()
+
+preproc_exploratory_chk.param.watch(lambda *_: _sync_preproc_exploratory(resample=False), "value")
+preproc_resample_btn.on_click(lambda *_: _sync_preproc_exploratory(resample=True))
+
 def _wire_despike_apply():
     def _apply(_=None):
+        if despike_ctrl.input_by_sample and len(despike_ctrl.output_by_sample) < len(despike_ctrl.input_by_sample):
+            despike_ctrl._calculate_despiking(apply_all=True)
         out = getattr(despike_ctrl, "output_by_sample", None)
         if not out: despike_ctrl.status.object = warn("Generate a despiking preview first."); return
         _set_working_dataset(out)
-        despike_ctrl.status.object = ok("Despiked data applied.")
+        despike_ctrl.status.object = ok(f"Despiked data applied to ALL {len(out)} samples.")
         state.session_log["Preprocessing: Despike"] = {
             "Status": "Applied",
             "Window": despike_ctrl.window.value,
             "Z-Score Threshold": despike_ctrl.z_thresh.value
         }
         _unlock_smoothing()
+        _sync_preproc_exploratory(resample=False)
     despike_ctrl.apply_btn.on_click(_apply)
 
 def _wire_despike_skip():
@@ -1245,18 +1284,22 @@ def _wire_despike_skip():
         despike_ctrl.status.object = ok("Skipped despiking. Using input data.")
         state.session_log["Preprocessing: Despike"] = {"Status": "Skipped"}
         _unlock_smoothing()
+        _sync_preproc_exploratory(resample=False)
     despike_ctrl.skip_btn.on_click(_skip)
 
 def _wire_smooth_apply():
     def _apply(_=None):
+        if smooth_ctrl.input_by_sample and len(smooth_ctrl.smoothed_by_sample) < len(smooth_ctrl.input_by_sample):
+            smooth_ctrl._calculate_smoothing(apply_all=True)
         out = getattr(smooth_ctrl, "output_by_sample", None) or getattr(smooth_ctrl, "smoothed_by_sample", None)
         if not out:
-            try: smooth_ctrl._on_preview()
+            try: smooth_ctrl._calculate_smoothing(apply_all=True)
             except Exception: pass
             out = getattr(smooth_ctrl, "output_by_sample", None) or getattr(smooth_ctrl, "smoothed_by_sample", None)
         if not out: smooth_ctrl.status.object = warn("Please click 'Show smoothing preview' first."); return
         _set_working_dataset(out)
-        smooth_ctrl.status.object = ok("Smoothed data applied.")
+        smooth_ctrl.export_btn.disabled = False
+        smooth_ctrl.status.object = ok(f"Smoothed data applied to ALL {len(out)} samples.")
         state.session_log["Preprocessing: Smooth"] = {
             "Status": "Applied",
             "Window": smooth_ctrl.window.value,
@@ -1264,24 +1307,30 @@ def _wire_smooth_apply():
             "Derivative order": smooth_ctrl.deriv_slider.value
         }
         _unlock_baseline()
+        _sync_preproc_exploratory(resample=False)
     smooth_ctrl.apply_btn.on_click(_apply)
 
 def _wire_smooth_skip():
     def _skip(_=None):
         inp = getattr(smooth_ctrl, "input_by_sample", None)
         if not inp: smooth_ctrl.status.object = warn("No input data to skip."); return
+        smooth_ctrl.before_pane.object = None
+        smooth_ctrl.after_pane.object = None
         _set_working_dataset(inp)
-        smooth_ctrl.status.object = ok("Skipped smoothing. Using input data.")
+        smooth_ctrl.status.object = ok("Skipped smoothing. Using input data (plotting skipped).")
         state.session_log["Preprocessing: Smooth"] = {"Status": "Skipped"}
         _unlock_baseline()
+        _sync_preproc_exploratory(resample=False)
     smooth_ctrl.skip_btn.on_click(_skip)
 
 def _wire_baseline_apply():
     def _apply(_=None):
+        if baseline_ctrl.input_by_sample and len(baseline_ctrl.output_by_sample) < len(baseline_ctrl.input_by_sample):
+            baseline_ctrl._calculate_baseline(apply_all=True)
         out = getattr(baseline_ctrl, "output_by_sample", None)
         if not out: baseline_ctrl.status.object = warn("Generate a baseline preview first."); return
         _set_working_dataset(out)
-        baseline_ctrl.status.object = ok("Baseline-subtracted data applied.")
+        baseline_ctrl.status.object = ok(f"Baseline-subtracted data applied to ALL {len(out)} samples.")
         state.session_log["Preprocessing: Baseline"] = {
             "Status": "Applied",
             "Method": baseline_ctrl.baseline_method.value,
@@ -1290,6 +1339,7 @@ def _wire_baseline_apply():
             "Baseline End": baseline_ctrl.baseline_end.value
         }
         _unlock_normalization()
+        _sync_preproc_exploratory(resample=False)
     baseline_ctrl.apply_btn.on_click(_apply)
 
 def _wire_baseline_skip():
@@ -1300,11 +1350,13 @@ def _wire_baseline_skip():
         baseline_ctrl.status.object = ok("Skipped baseline subtraction. Using input data.")
         state.session_log["Preprocessing: Baseline"] = {"Status": "Skipped"}
         _unlock_normalization()
+        _sync_preproc_exploratory(resample=False)
     baseline_ctrl.skip_btn.on_click(_skip)
 
 def _init_preprocess_from_current():
     if not state.current_by_sample: return
     despike_ctrl.input_by_sample = {k: v.copy() for k, v in state.current_by_sample.items()}
+    _sync_preproc_exploratory(resample=True)
     try:
         despike_ctrl.preview_btn.disabled = False
         despike_ctrl.skip_btn.disabled = False
@@ -1444,8 +1496,17 @@ except Exception:
     pass
 
 # ===================== Tabs & Layout =====================
+preproc_exploratory_bar = pn.Column(
+    pn.Row(preproc_exploratory_chk, preproc_resample_btn),
+    preproc_exploratory_status,
+    styles={"background": "#f1f5f9", "padding": "8px 12px", "border-radius": "6px", "border": "1px solid #cbd5e1"},
+    sizing_mode="stretch_width",
+)
+
 preproc_tab = pn.Column(
     pn.pane.Markdown("## 2) Preprocessing"),
+    preproc_exploratory_bar,
+    pn.layout.Divider(),
     despike_section, pn.layout.Divider(),
     smooth_section, pn.layout.Divider(),
     baseline_section, pn.layout.Divider(),
