@@ -446,8 +446,9 @@ class NormalizationController:
         if out is None:
             return
         self.normalized_by_sample = out
-        self._preview_normalized = {k: out[k] for k in self._exploratory_keys if k in out} if self.exploratory_chk.value else {}
-        self._update_after_plot()
+        if not self.exploratory_chk.value or not self._preview_normalized:
+            self._preview_normalized = {k: out[k] for k in self._exploratory_keys if k in out} if self.exploratory_chk.value else {}
+            self._update_after_plot()
         self.export_btn.disabled = False
         self.export_status.object = ok(f"Ready to export normalized CSV ({len(out)} samples).")
         self.status.object = ok(f"Applied **{self._last_chosen_method}** normalization to ALL {len(out)} samples.")
