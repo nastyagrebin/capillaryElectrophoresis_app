@@ -76,6 +76,7 @@ class AlignmentController:
         self.cow_exploratory_chk = pn.widgets.Checkbox(name="Exploratory COW (test on 10 random samples first)", value=True)
         self.cow_resample_btn = pn.widgets.Button(name="Resample 10", button_type="default", width=110)
         self.cow_apply_all_btn = pn.widgets.Button(name="Apply COW Parameters to ALL Samples", button_type="success", disabled=True)
+        self.plot_all_aligned_btn = pn.widgets.Button(name="Plot ALL Aligned Samples (Matplotlib)", button_type="primary", disabled=True)
         self._cow_exploratory_keys: List[str] = []
         self._is_exploratory_preview: bool = False
         self.distortion_md = pn.pane.Markdown("", sizing_mode="stretch_width")
@@ -96,9 +97,19 @@ class AlignmentController:
         self.scatter_sources: Dict[str, bokeh.models.ColumnDataSource] = {}
         self.anchor_sources: Dict[str, bokeh.models.ColumnDataSource]  = {}
 
-        # Aligned preview
+        # Aligned preview (exploratory / <=10 samples) + separate optional full-cohort Matplotlib plot
         self.aligned_fig: Optional[bokeh.plotting.Figure] = None
-        self.aligned_pane = TitledPlotPane(sizing_mode="stretch_width")
+        self.aligned_pane = TitledPlotPane(default_title="Aligned preview", sizing_mode="stretch_width")
+        self.all_aligned_fig = None
+        self.all_aligned_pane = TitledPlotPane(default_title="All aligned chromatograms", sizing_mode="stretch_width")
+        self.all_aligned_section = pn.Column(
+            pn.layout.Divider(),
+            pn.pane.Markdown("### Full-Cohort Aligned Plot (Optional)"),
+            pn.Row(self.plot_all_aligned_btn),
+            self.all_aligned_pane,
+            sizing_mode="stretch_width",
+            visible=False,
+        )
 
         # File upload for preprocessed CSV
         self.file_input = pn.widgets.FileInput(accept=".csv", multiple=False)
@@ -127,6 +138,7 @@ class AlignmentController:
         self.finalize_btn.on_click(self._on_finalize)
         self.cow_resample_btn.on_click(self._on_cow_resample)
         self.cow_apply_all_btn.on_click(self._on_cow_apply_all)
+        self.plot_all_aligned_btn.on_click(self._on_plot_all_aligned)
         self.cow_exploratory_chk.param.watch(self._update_visibility, "value")
         self.incorrect_samples.param.watch(self._on_incorrect_change, "value")
         self.set_sample_btn.on_click(self._on_set_sample)
@@ -174,9 +186,10 @@ class AlignmentController:
             self.distortion_md,
             self.anchor_section,
             pn.layout.Divider(),
-            pn.pane.Markdown("### Aligned preview"),
+            pn.pane.Markdown("### Aligned preview (Exploratory / <=10 samples)"),
             pn.Row(self.aligned_offset, self.aligned_asinh),
             self.aligned_pane,
+            self.all_aligned_section,
             self._exports_row,
             self.export_status,
             self.status,
@@ -219,6 +232,10 @@ class AlignmentController:
         self.aligned_Y_df = None
         self.aligned_fig = None
         self.aligned_pane.object = None
+        self.all_aligned_fig = None
+        self.all_aligned_pane.object = None
+        self.all_aligned_section.visible = False
+        self.plot_all_aligned_btn.disabled = True
         self._cow_exploratory_keys = []
         self._is_exploratory_preview = False
         self.cow_apply_all_btn.disabled = True
@@ -728,49 +745,73 @@ class AlignmentController:
             except Exception:
                 pass
 
-        # Enable CSV export/Display
-        self._on_aligned_display_change()
+        # Enable CSV export; do NOT auto-plot >10 samples (avoids Bokeh swap & heavy rendering; user can click Plot ALL)
+        if len(active_samples) <= 10:
+            self._on_aligned_display_change()
+            self.all_aligned_section.visible = False
+            self.plot_all_aligned_btn.disabled = True
+        else:
+            self.all_aligned_section.visible = True
+            self.plot_all_aligned_btn.disabled = False
         self.cow_apply_all_btn.disabled = False
         self.csv_download.disabled = False
-        self.export_status.object = ok("CSV export is ready. Use the **Save** tool in the toolbar for images.")
-        self.status.object = ok(f"Alignment complete ({mode}, ALL {len(active_samples)} samples). You can export pseudotimes or proceed.")
+        self.export_status.object = ok("CSV export is ready.")
+        if len(active_samples) > 10:
+            self.status.object = ok(
+                f"Alignment complete ({mode}, ALL {len(active_samples)} samples). "
+                "Full-cohort plotting skipped for speed — click **Plot ALL Aligned Samples (Matplotlib)** below if you want to view all traces, or proceed directly to NMF / Diversity."
+            )
+        else:
+            self.status.object = ok(f"Alignment complete ({mode}, ALL {len(active_samples)} samples). You can export pseudotimes or proceed.")
+
+    def _on_plot_all_aligned(self, _=None):
+        if self.pseudotimes_df is None:
+            return
+        off = self.aligned_offset.value
+        ash = self.aligned_asinh.value
+        samples_to_plot = [s for s in self._samples if s in self.pseudotimes_df.columns]
+        aligned_dict = {}
+        for s in samples_to_plot:
+            pseudo = self.pseudotimes_df[s].to_numpy()
+            if hasattr(self, "aligned_Y_df") and self.aligned_Y_df is not None and s in self.aligned_Y_df.columns:
+                y = self.aligned_Y_df[s].to_numpy().copy()
+            else:
+                y = self.input_by_sample[s]["intensity"].to_numpy().copy()
+            aligned_dict[s] = pd.DataFrame({"pseudotime": pseudo, "intensity": y})
+        fig = common_plot.plot_multi_mpl(
+            aligned_dict,
+            title=f"All aligned chromatograms ({len(samples_to_plot)} samples)",
+            xlab="pseudotime",
+            ylab="fluorescence (asinh)" if ash else "fluorescence (raw)",
+            offset=off,
+            asinh=ash,
+            line_width=1.3,
+            x_range=(0.0, 1.0),
+        )
+        self.all_aligned_fig = fig
+        self.all_aligned_pane.object = fig
+        from common_plot import apply_export_prefix_to_pane
+        prefix = getattr(self, "export_prefix", "CE_analysis")
+        apply_export_prefix_to_pane(self.all_aligned_pane, prefix)
 
     def _on_aligned_display_change(self):
         if self.pseudotimes_df is None:
             return
-        
+
+        # If full-cohort Matplotlib plot has already been rendered by user, keep it updated on offset/asinh change
+        if self.all_aligned_fig is not None and self.all_aligned_section.visible:
+            self._on_plot_all_aligned()
+
         off = self.aligned_offset.value
         ash = self.aligned_asinh.value
 
-        # Determine which samples to actually plot (those present in pseudotimes_df)
+        # Only plot exploratory / <=10 samples in self.aligned_pane (never overwrite with >10 samples)
         samples_to_plot = [s for s in self._samples if s in self.pseudotimes_df.columns]
+        if len(samples_to_plot) > 10:
+            return
         n_plotted = len(samples_to_plot)
         expl_tag = f" (Exploratory: {n_plotted}/{len(self._samples)})" if self._is_exploratory_preview else ""
         title_str = f"Aligned chromatograms{expl_tag}"
-
-        # V3: Use lightweight Matplotlib when > 10 samples to avoid heavy Bokeh rendering
-        if n_plotted > 10:
-            aligned_dict = {}
-            for s in samples_to_plot:
-                pseudo = self.pseudotimes_df[s].to_numpy()
-                if hasattr(self, "aligned_Y_df") and self.aligned_Y_df is not None and s in self.aligned_Y_df.columns:
-                    y = self.aligned_Y_df[s].to_numpy().copy()
-                else:
-                    y = self.input_by_sample[s]["intensity"].to_numpy().copy()
-                aligned_dict[s] = pd.DataFrame({"pseudotime": pseudo, "intensity": y})
-            fig = common_plot.plot_multi_mpl(
-                aligned_dict,
-                title=title_str,
-                xlab="pseudotime",
-                ylab="fluorescence (asinh)" if ash else "fluorescence (raw)",
-                offset=off,
-                asinh=ash,
-                line_width=1.3,
-                x_range=(0.0, 1.0),
-            )
-            self.aligned_fig = fig
-            self.aligned_pane.object = fig
-            return
 
         # Calculate height: 500px for the chart + 30px per legend row below
         ncols = 6
