@@ -228,7 +228,7 @@ def nmf_group_importance_dashboard_stable(
         cmap = LinearColorMapper(palette=common_plot.get_continuous_palette(256), low=0, high=max_q if max_q > 0 else 1.0)
 
     sig_fig = figure(
-        width=800, height=200,
+        width=800, height=175,
         title=f"NMF {feat_label} Significance ({group_col})",
         x_axis_label="Pseudotime",
         tools="hover,save,pan,wheel_zoom,box_zoom,reset",
@@ -274,7 +274,18 @@ def nmf_group_importance_dashboard_stable(
     ]
     hover.formatters = {"@q_value": "printf"}
 
-    cbar = ColorBar(color_mapper=cmap, title="q-value", orientation="horizontal", padding=0)
+    cbar = ColorBar(
+        color_mapper=cmap,
+        title="q-value",
+        orientation="horizontal",
+        height=10,
+        width=260,
+        location=(0, 0),
+        padding=2,
+        margin=2,
+        title_text_font_size="10px",
+        major_label_text_font_size="9px",
+    )
     sig_fig.add_layout(cbar, 'below')
 
     p_values = stats_sorted["p_value"].to_numpy()
@@ -298,7 +309,7 @@ def nmf_group_importance_dashboard_stable(
         cmap_p = LinearColorMapper(palette=common_plot.get_continuous_palette(256), low=0, high=max_p if max_p > 0 else 1.0)
 
     pval_fig = figure(
-        width=800, height=200,
+        width=800, height=175,
         title=f"NMF {feat_label} Significance (p-value, {group_col})",
         x_axis_label="Pseudotime",
         tools="hover,save,pan,wheel_zoom,box_zoom,reset",
@@ -334,7 +345,18 @@ def nmf_group_importance_dashboard_stable(
     ]
     hover_p.formatters = {"@p_value": "printf"}
 
-    cbar_p = ColorBar(color_mapper=cmap_p, title="p-value", orientation="horizontal", padding=0)
+    cbar_p = ColorBar(
+        color_mapper=cmap_p,
+        title="p-value",
+        orientation="horizontal",
+        height=10,
+        width=260,
+        location=(0, 0),
+        padding=2,
+        margin=2,
+        title_text_font_size="10px",
+        major_label_text_font_size="9px",
+    )
     pval_fig.add_layout(cbar_p, 'below')
 
     # Add Reconstruction Figure

@@ -126,6 +126,16 @@ HELP_TEXT: dict[str, str] = {
 #### Key Parameters
 - **ROI start / end:** Restricts decomposition to a pseudotime window (e.g. `0.22` to `0.80` to exclude unretained dye fronts or late tails).
 - **L2 / Sparsity Penalty:** Stabilizes collinear features in NNLS / Adaptive Dictionary, or encourages sparser sample weights in True NMF.
+
+#### Choosing the Number of Motifs (`R`): Too Few vs. Too Many?
+- **Signs you have TOO FEW motifs (underfitting):**
+  - Overall **Reconstruction $R^2$** is noticeably low (e.g., `< 0.90`) or the Sample Reconstruction zoom-in consistently misses distinct peaks that visibly differ between biological groups.
+  - A single motif lumps together unrelated peaks from completely different migration regions that do not actually co-vary across samples.
+- **Signs you have TOO MANY motifs (overfitting / peak splitting):**
+  - In the **staggered motifs plot**, two or more motifs sit at the exact same pseudotime with slightly shifted left/right halves (the model is spending extra motifs to absorb tiny alignment jitter rather than real biology).
+  - Several motifs have near-zero loadings across almost all samples (or only fire in 1-2 outlier traces).
+  - Statistical power in **NMF Group Stats** drops because BH-FDR has to correct for redundant, correlated motifs.
+- **Practical Rule of Thumb:** Start around `R = 6-10`, look for the **Reconstruction $R^2$ elbow** (stop increasing `R` once adding 2-3 motifs improves $R^2$ by less than `~0.01`), and verify in the **staggered motifs plot** that each motif represents a visually distinct, non-redundant spectral signature.
 """,
 
     "NMF Group Stats": """
@@ -208,13 +218,17 @@ HELP_TEXT: dict[str, str] = {
 - **Categorical vs. Continuous:** Group jitter/box comparison with pairwise Mann-Whitney / Kruskal-Wallis tests and BH-FDR correction.
 - **Regression & Covariance Matrices:** Heatmaps of correlations (continuous) or Cramér's V (categorical) across many variables at once.
 
-#### Dataset Quality & Diagnostic Plots (Bottom of Tab)
-Each diagnostic generates an interactive Bokeh plot, an automated plain-English biologist interpretation, and a **Send to HTML** button:
-1. **Signal Depth vs. Richness Bias (`total_auc` vs. `richness`):** Checks whether more concentrated samples artificially appear to have more peaks. *Fix if flagged:* use `snr_adaptive` prominence, PQN normalization, or `continuous_shannon`.
-2. **ROI Capture Ratio (`roi_auc / total_auc`):** Checks what percentage of each sample's signal falls inside your ROI. Low values flag unclipped early artifacts, narrow ROI bounds, or misaligned outlier runs.
-3. **Dominance Skew (`hill_q1` vs. `richness`):** Detects when 1-2 massive peaks (e.g., glycogen/maltose) dominate total area, making effective diversity much lower than peak count. *Fix if flagged:* try the `Square-Root (Hellinger)` abundance transform in Alpha Diversity.
-4. **Peak vs. Continuous Diversity Concordance (`shannon` vs. `continuous_shannon`):** Verifies whether peak-calling diversity agrees with threshold-free spectral entropy. Divergence often means broad unresolved humps carry major signal.
-5. **Run-Order / Instrument Drift Check:** Tests whether total signal or diversity systematically drifts over injection order or batch, flagging capillary wear, laser drift, or evaporation.
+#### Dataset Quality & Diversity Insight Plots (Bottom of Tab)
+Each plot generates an interactive Bokeh scatter, an automated plain-English biologist interpretation, and a **Send to HTML** button:
+1. **Signal Depth vs. Richness (`roi_auc` vs. `richness`):** Uses in-ROI signal (ignoring unresolved dye fronts ahead of the ROI) to check whether concentrated samples artificially appear to have more peaks.
+2. **ROI Capture Ratio (`roi_auc / total_auc`):** Checks consistency of in-ROI signal fraction across samples and flags drop-out outliers.
+3. **Dominance Skew (`hill_q1` vs. `richness`):** Shows when 1-2 massive peaks dominate total area so effective diversity sits far below peak count.
+4. **Peak vs. Continuous Diversity Concordance (`shannon` vs. `continuous_shannon`):** Checks whether discrete peak-calling agrees with threshold-free continuous entropy (divergence highlights unresolved polymeric humps).
+5. **Diversity Structure — Richness vs. Shannon:** Tells you whether Shannon diversity is primarily tracking peak count (richness-driven) or peak balance (evenness-driven).
+6. **Diversity Structure — Rare vs. Dominant Peaks (`hill_q1` vs. `hill_q2`):** Very high correlation ($\rho > 0.9$) means rare and dominant peaks tell the same story (report one to avoid redundant tests); divergence means minor peaks add distinct biology.
+7. **Diversity Structure — Entropy vs. Chemical Spread (`continuous_shannon` vs. `rao_q`):** Separates samples with many closely clustered isomers from samples whose signal spans wide migration-time / size regions.
+8. **Diversity Structure — Evenness vs. Richness (`pielou_evenness` vs. `richness`):** Distinguishes long-tail datasets (more peaks = lower evenness) from balanced-breakdown datasets (more peaks = higher evenness).
+9. **Run-Order / Instrument Drift Check (`Order/Time` vs. `roi_auc`):** Tests whether in-ROI signal systematically drifts across injection order or batch.
 """,
 
     "Time Series": """

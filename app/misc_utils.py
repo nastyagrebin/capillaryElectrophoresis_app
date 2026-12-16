@@ -5,6 +5,7 @@ import panel as pn
 from bokeh.plotting import figure
 from bokeh.models import ColumnDataSource, HoverTool, LinearColorMapper, ColorBar, Legend
 import scipy.stats as stats
+import common_plot
 
 pn.extension()
 
@@ -152,16 +153,20 @@ class MiscController:
 
         # ---- V3 Dataset Quality & Diagnostic Plots ----
         self.diag_select = pn.widgets.Select(
-            name="Diagnostic Check",
+            name="Diagnostic / Insight Plot",
             options=[
-                "Signal Depth vs. Richness Bias (total_auc vs. richness)",
+                "Signal Depth vs. Richness (roi_auc vs. richness)",
                 "ROI Capture Ratio (roi_auc / total_auc)",
                 "Dominance Skew (Effective Diversity hill_q1 vs. Peak Count richness)",
                 "Peak vs. Continuous Diversity Concordance (shannon vs. continuous_shannon)",
-                "Run-Order / Instrument Drift Check (Order/Time vs. total_auc)",
+                "Diversity Structure: Richness vs. Shannon (richness vs. shannon)",
+                "Diversity Structure: Rare vs. Dominant Peaks (hill_q1 vs. hill_q2)",
+                "Diversity Structure: Entropy vs. Chemical Spread (continuous_shannon vs. rao_q)",
+                "Diversity Structure: Evenness vs. Richness (pielou_evenness vs. richness)",
+                "Run-Order / Instrument Drift Check (Order/Time vs. roi_auc)",
             ],
-            value="Signal Depth vs. Richness Bias (total_auc vs. richness)",
-            width=480,
+            value="Signal Depth vs. Richness (roi_auc vs. richness)",
+            width=520,
         )
         self.diag_color_col = pn.widgets.Select(name="Color by (optional)", options=["None"], value="None", width=180)
         self.diag_order_col = pn.widgets.Select(name="Run-order / Drift X col (for Drift Check)", options=["Auto"], value="Auto", width=220)
@@ -905,6 +910,7 @@ class MiscController:
             "ok": ("#f0fdf4", "#16a34a", "#14532d"),
             "warn": ("#fffbeb", "#d97706", "#78350f"),
             "alert": ("#fef2f2", "#dc2626", "#7f1d1d"),
+            "insight": ("#eff6ff", "#2563eb", "#1e3a8a"),
             "info": ("#f8fafc", "#64748b", "#334155"),
         }
         bg, border, fg = colors.get(level, colors["info"])
@@ -959,9 +965,6 @@ class MiscController:
                         legend_label=g[:20],
                     )
                     renderers.append(r)
-                if p.legend:
-                    p.legend.click_policy = "hide"
-                    p.add_layout(p.legend[0], "right")
             else:
                 src = ColumnDataSource(data=dict(
                     x=x_vals, y=y_vals, sample=sids, group=["All"] * len(sids),
@@ -975,7 +978,7 @@ class MiscController:
 
             if diag_line and len(x_vals) > 0:
                 hi = float(max(np.max(x_vals), np.max(y_vals)))
-                p.line([0.0, hi], [0.0, hi], line_color="#64748b", line_dash="dashed", line_width=1.4, legend_label="Perfect evenness (y = x)")
+                p.line([0.0, hi], [0.0, hi], line_color="#64748b", line_dash="dashed", line_width=1.4, legend_label="Equality (y = x)")
             if trend_line and len(x_vals) >= 3:
                 try:
                     slope, intercept, _, _, _ = stats.linregress(x_vals, y_vals)
@@ -983,6 +986,10 @@ class MiscController:
                     p.line(xs_line, slope * xs_line + intercept, line_color="#dc2626", line_dash="dashed", line_width=1.6)
                 except Exception:
                     pass
+
+            if p.legend:
+                p.legend.click_policy = "hide"
+                p.add_layout(p.legend[0], "right")
 
             p.add_tools(HoverTool(
                 renderers=renderers,
@@ -1011,27 +1018,28 @@ class MiscController:
 
         try:
             if choice.startswith("Signal Depth"):
-                pair = _get_pair("total_auc", "richness")
+                depth_col = "roi_auc" if "roi_auc" in df_src.columns else "total_auc"
+                pair = _get_pair(depth_col, "richness")
                 if pair is None:
-                    self._set_diag_card("alert", "Missing Columns", "Requires `total_auc` and `richness` from the Alpha Diversity tab.")
+                    self._set_diag_card("alert", "Missing Columns", "Requires `roi_auc` (or `total_auc`) and `richness` from the Alpha Diversity tab.")
                     return
                 xv, yv, sids, cvals = pair
                 rho, pval = stats.spearmanr(xv, yv)
-                title = f"Diagnostic: Signal Depth vs. Richness (Spearman rho={rho:.2f}, p={pval:.2e})"
-                fig = _make_scatter(xv, yv, sids, "Total AUC (Signal Depth)", "Peak Richness (# peaks)", title, cvals, trend_line=True)
+                title = f"Diagnostic: ROI Signal Depth vs. Richness (Spearman rho={rho:.2f}, p={pval:.2e})"
+                fig = _make_scatter(xv, yv, sids, f"{depth_col} (In-ROI Signal Depth)", "Peak Richness (# peaks)", title, cvals, trend_line=True)
                 if abs(rho) > 0.4 and pval < 0.05:
                     self._set_diag_card(
                         "warn",
-                        f"Potential Signal-Depth Bias Detected (rho = {rho:.2f}, p = {pval:.2e})",
-                        "Samples with stronger overall fluorescence/injection signal are systematically showing more (or fewer) detected peaks. "
-                        "In biology, this can make more concentrated samples look artificially 'more diverse' simply because minor peaks rise above a fixed prominence cutoff. "
-                        "**Recommendation:** Switch Alpha Diversity prominence mode to `snr_adaptive`, verify PQN normalization was applied, or cross-check findings with threshold-free `continuous_shannon`.",
+                        f"Potential In-ROI Signal-Depth Bias (rho = {rho:.2f}, p = {pval:.2e})",
+                        f"Using `{depth_col}` (which excludes unresolved dye fronts outside your ROI), samples with stronger in-ROI signal are systematically showing more (or fewer) detected peaks. "
+                        "This can make concentrated samples look artificially 'more diverse' if faint peaks cross a fixed prominence cutoff. "
+                        "**Recommendation:** Switch Alpha Diversity prominence mode to `snr_adaptive`, check PQN normalization, or cross-check with threshold-free `continuous_shannon`.",
                     )
                 else:
                     self._set_diag_card(
                         "ok",
-                        f"Healthy: Minimal Signal-Depth Bias (rho = {rho:.2f}, p = {pval:.2e})",
-                        "Detected peak count is not strongly driven by total sample signal intensity. Differences in richness between biological groups are unlikely to be a simple dilution or injection-strength artifact.",
+                        f"Healthy: Minimal In-ROI Signal-Depth Bias (rho = {rho:.2f}, p = {pval:.2e})",
+                        f"Detected peak count is largely independent of `{depth_col}` (signal inside the ROI). Richness differences between groups are unlikely to be a simple concentration or injection-volume artifact.",
                     )
 
             elif choice.startswith("ROI Capture"):
@@ -1050,23 +1058,23 @@ class MiscController:
                 cvals_s = [cvals[i] for i in order] if cvals is not None else None
                 x_ord = np.arange(1, len(ratio_s) + 1, dtype=float)
                 med = float(np.median(ratio_s))
-                low_n = int(np.sum(ratio_s < 50.0))
+                iqr = float(np.percentile(ratio_s, 75) - np.percentile(ratio_s, 25))
+                low_outliers = int(np.sum(ratio_s < max(5.0, med - 2.0 * max(iqr, 5.0))))
                 title = f"Diagnostic: ROI Capture Ratio (Median = {med:.1f}%)"
                 fig = _make_scatter(x_ord, ratio_s, sids_s, "Samples (sorted lowest to highest)", "ROI AUC / Total AUC (%)", title, cvals_s)
                 fig.line([1, len(ratio_s)], [med, med], line_color="#16a34a", line_dash="dashed", line_width=1.5)
-                if med < 60.0 or low_n > 0:
+                if low_outliers > 0:
                     self._set_diag_card(
                         "warn",
-                        f"Signal Outside ROI Warning (Median = {med:.1f}%, {low_n} samples < 50%)",
-                        "A large share of total electropherogram signal falls outside your chosen ROI window for at least some samples. "
-                        "This usually means either (1) large uninformative injection/dye fronts remain outside the ROI, (2) COW alignment shifted peaks out of the ROI for outlier samples, or (3) your ROI bounds are cutting off real biological peaks. "
-                        "**Recommendation:** Hover over the lowest-ratio samples to inspect them in the Alignment tab.",
+                        f"ROI Capture Outliers Detected (Median = {med:.1f}%, {low_outliers} unusually low samples)",
+                        "Note: If your runs contain a large unresolved dye front ahead of the ROI, a low overall median (e.g., 20-50%) is completely normal—what matters most is **consistency across samples**. "
+                        f"Here, {low_outliers} sample(s) sit far below the cohort median, which can indicate a failed injection, extreme dye-front spike, or alignment shift pushing peaks outside the ROI. Hover over the leftmost points to inspect them.",
                     )
                 else:
                     self._set_diag_card(
                         "ok",
-                        f"Healthy: Consistent ROI Coverage (Median = {med:.1f}%)",
-                        "Across the cohort, the majority of each trace's signal falls cleanly inside the selected ROI with no extreme drop-outs.",
+                        f"Consistent ROI Capture Across Cohort (Median = {med:.1f}%, IQR = {iqr:.1f}%)",
+                        "Even if an unresolved dye front sits ahead of your ROI, the fraction of signal captured inside the ROI is consistent across samples with no extreme drop-out outliers.",
                     )
 
             elif choice.startswith("Dominance Skew"):
@@ -1081,11 +1089,11 @@ class MiscController:
                 fig = _make_scatter(xv, yv, sids, "Peak Count (Richness, Hill q=0)", "Effective Diversity (Hill q=1 = exp(Shannon))", title, cvals, diag_line=True)
                 if med_r < 0.35:
                     self._set_diag_card(
-                        "warn",
+                        "insight",
                         f"Strong Single-Peak Dominance (Median Hill q1 / Richness = {med_r:.2f})",
                         "Samples have many detectable peaks, yet their effective diversity is much smaller than the peak count (points lie far below the dashed equality line). "
-                        "This is classic for glycogen-enriched or single-component-dominated traces where 1–2 massive peaks account for most of the area. "
-                        "**Recommendation:** Standard Shannon/Simpson will mostly reflect that dominant peak. Try the **Square-Root (Hellinger)** abundance transform in Alpha Diversity to give minor oligosaccharide/glycan peaks fair weight.",
+                        "This is classic for glycogen-enriched or single-component-dominated traces where 1-2 massive peaks account for most of the area. "
+                        "**How to look at this dataset:** Standard raw-area Shannon/Simpson will mostly reflect that dominant peak. Compare with the **Square-Root (Hellinger)** abundance transform in Alpha Diversity to see whether minor peaks carry a different biological signal.",
                     )
                 else:
                     self._set_diag_card(
@@ -1113,11 +1121,123 @@ class MiscController:
                     )
                 else:
                     self._set_diag_card(
-                        "warn",
-                        f"Divergence Between Peak and Continuous Diversity (rho = {rho:.2f}, p = {pval:.2e})",
+                        "insight",
+                        f"Peak and Continuous Diversity Capture Different Signals (rho = {rho:.2f}, p = {pval:.2e})",
                         "Peak-based and threshold-free continuous diversity do not track closely. "
                         "In CE data, this commonly happens when broad unresolved humps (such as polymeric/glycogen envelopes) carry lots of fluorescence that discrete peak-calling misses or splits inconsistently. "
-                        "**Recommendation:** Report `continuous_shannon` and `rao_q` alongside peak-based metrics, and double-check that the legacy sliding-window baseline is set to 0.",
+                        "**How to look at this dataset:** Treat `shannon` (discrete resolved peaks) and `continuous_shannon` (full envelope including unresolved humps) as complementary readouts rather than interchangeable.",
+                    )
+
+            elif choice.startswith("Diversity Structure: Richness vs. Shannon"):
+                pair = _get_pair("richness", "shannon")
+                if pair is None:
+                    self._set_diag_card("alert", "Missing Columns", "Requires `richness` and `shannon` from the Alpha Diversity tab.")
+                    return
+                xv, yv, sids, cvals = pair
+                rho, pval = stats.spearmanr(xv, yv)
+                title = f"Diversity Structure: Richness vs. Shannon (Spearman rho={rho:.2f}, p={pval:.2e})"
+                fig = _make_scatter(xv, yv, sids, "Peak Richness (Hill q=0)", "Shannon Entropy (H')", title, cvals, trend_line=True)
+                if rho >= 0.70 and pval < 0.05:
+                    self._set_diag_card(
+                        "insight",
+                        f"Richness-Driven Diversity (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Shannon diversity is very strongly correlated with raw peak count. "
+                        "**What this means for your dataset:** Differences in Shannon diversity across groups are primarily driven by gaining or losing distinct peaks, rather than by rebalancing the proportions of the same set of peaks. You can simplify reporting by highlighting one primary metric (e.g., `richness` or `hill_q1`) instead of treating both as independent discoveries.",
+                    )
+                elif rho >= 0.35 and pval < 0.05:
+                    self._set_diag_card(
+                        "insight",
+                        f"Mixed Richness + Evenness Signal (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Shannon tracks peak count moderately, but samples with similar peak counts still spread noticeably along the y-axis. "
+                        "**What this means:** Both the *number* of peaks and their *relative balance* are shifting across samples. Check `pielou_evenness` alongside `richness` to separate those two effects.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "insight",
+                        f"Evenness-Driven / Decoupled Diversity (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Peak count and Shannon entropy are largely decoupled. Two samples with the exact same number of peaks can have very different Shannon diversity depending on how dominant the top peak is. "
+                        "**What this means:** Reporting `richness` alone would miss the main story—focus on `shannon`/`hill_q1` and `pielou_evenness`.",
+                    )
+
+            elif choice.startswith("Diversity Structure: Rare vs. Dominant"):
+                pair = _get_pair("hill_q1", "hill_q2")
+                if pair is None:
+                    self._set_diag_card("alert", "Missing Columns", "Requires `hill_q1` and `hill_q2` from the Alpha Diversity tab.")
+                    return
+                xv, yv, sids, cvals = pair
+                rho, pval = stats.spearmanr(xv, yv)
+                title = f"Diversity Structure: Hill q=1 (Shannon) vs. Hill q=2 (Simpson) (rho={rho:.2f})"
+                fig = _make_scatter(xv, yv, sids, "Hill q=1 (exp(Shannon) — sensitive to moderate/minor peaks)", "Hill q=2 (1/Simpson — sensitive to dominant peaks)", title, cvals, diag_line=True, trend_line=True)
+                if rho >= 0.90 and pval < 0.05:
+                    self._set_diag_card(
+                        "insight",
+                        f"Consistent Diversity Across Rare & Dominant Peaks (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Hill q=1 (Shannon) and Hill q=2 (Simpson) are nearly redundant in this dataset. "
+                        "**What this means:** The diversity ranking of your samples is stable whether you emphasize dominant peaks or include minor peaks. You only need to report one of them (typically `hill_q1` or `shannon`) to avoid redundant statistical tests.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "insight",
+                        f"Minor Peaks Tell a Distinct Story from Dominant Peaks (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Hill q=1 and Hill q=2 diverge meaningfully across samples (points falling far below the dashed line have a rich tail of minor peaks sitting next to 1-2 dominant peaks). "
+                        "**What this means:** Reporting both `hill_q1` and `hill_q2` is genuinely informative here—one tracks the broad minor-peak tail while the other tracks the dominant major-peak core.",
+                    )
+
+            elif choice.startswith("Diversity Structure: Entropy vs. Chemical Spread"):
+                c_col = "continuous_shannon" if "continuous_shannon" in df_src.columns else "shannon"
+                r_col = "rao_q" if "rao_q" in df_src.columns else "rao_quadratic_entropy"
+                pair = _get_pair(c_col, r_col)
+                if pair is None:
+                    self._set_diag_card("alert", "Missing Columns", "Requires `continuous_shannon` and `rao_q` from the Alpha Diversity tab.")
+                    return
+                xv, yv, sids, cvals = pair
+                rho, pval = stats.spearmanr(xv, yv)
+                title = f"Diversity Structure: Entropy vs. Migration Spread (Rao's Q) (rho={rho:.2f})"
+                fig = _make_scatter(xv, yv, sids, f"Spectral Entropy ({c_col})", f"Rao's Quadratic Entropy ({r_col})", title, cvals, trend_line=True)
+                if rho >= 0.70 and pval < 0.05:
+                    self._set_diag_card(
+                        "insight",
+                        f"Higher Diversity Means Broader Migration-Time Spread (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Entropy and Rao's Q move together tightly. "
+                        "**What this means:** When a sample is more diverse, its signal is genuinely spreading across a wider range of electrophoretic mobilities (sizes/charges), not just splitting into tightly clustered isomers.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "insight",
+                        f"Clustered Isomers vs. Broad Chemical Span (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Spectral entropy and Rao's Quadratic Entropy are not tightly locked together. "
+                        "**What this means:** Some samples achieve high entropy via many closely spaced peaks in one narrow migration band (high entropy, lower Rao's Q), whereas others have fewer peaks spread far apart across the trace (lower entropy, higher Rao's Q). Both metrics capture distinct structural biology.",
+                    )
+
+            elif choice.startswith("Diversity Structure: Evenness vs. Richness"):
+                pair = _get_pair("richness", "pielou_evenness")
+                if pair is None:
+                    self._set_diag_card("alert", "Missing Columns", "Requires `richness` and `pielou_evenness` from the Alpha Diversity tab.")
+                    return
+                xv, yv, sids, cvals = pair
+                rho, pval = stats.spearmanr(xv, yv)
+                title = f"Diversity Structure: Evenness vs. Richness (Spearman rho={rho:.2f}, p={pval:.2e})"
+                fig = _make_scatter(xv, yv, sids, "Peak Richness (# peaks)", "Pielou Evenness (J = H' / ln(S))", title, cvals, trend_line=True)
+                if rho <= -0.35 and pval < 0.05:
+                    self._set_diag_card(
+                        "insight",
+                        f"Long-Tail Pattern: More Peaks = Lower Evenness (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Samples with more detected peaks tend to be *less* even. "
+                        "**What this means:** Extra peaks in rich samples are mostly low-abundance minor features added alongside a persistent dominant peak, pulling Pielou evenness down as peak count rises.",
+                    )
+                elif rho >= 0.35 and pval < 0.05:
+                    self._set_diag_card(
+                        "insight",
+                        f"Balanced Expansion: More Peaks = Higher Evenness (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Samples with more peaks also distribute their signal more evenly across those peaks. "
+                        "**What this means:** Consistent with a dominant polymer/precursor breaking down into multiple comparable-sized products—richness and evenness reinforce each other.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "insight",
+                        f"Independent Richness and Evenness (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Peak count and peak balance vary independently across your cohort. "
+                        "**What this means:** These are two orthogonal axes of sample complexity—it is worth inspecting both separately in group comparisons and time-series plots.",
                     )
 
             else:  # Run-Order / Instrument Drift Check
@@ -1133,7 +1253,7 @@ class MiscController:
                             if s_try.notna().sum() >= 3:
                                 x_col = c
                                 break
-                y_col = "total_auc" if "total_auc" in df_src.columns else ("roi_auc" if "roi_auc" in df_src.columns else "shannon")
+                y_col = "roi_auc" if "roi_auc" in df_src.columns else ("total_auc" if "total_auc" in df_src.columns else "shannon")
                 if x_col is None or y_col not in df_src.columns:
                     self._set_diag_card(
                         "info",
