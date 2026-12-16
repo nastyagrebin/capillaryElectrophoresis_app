@@ -17,6 +17,16 @@ No Terminal commands, Anaconda, or Git required.
 
 *(Developers: run `bash macos/build_macos_app.sh "$HOME/Desktop/CEtools.app" "$(pwd)"` to build a Desktop icon pointed at your local working directory.)*
 
+### Easiest Option (Windows 10/11): One-Click Desktop App + Auto-Updater
+No Terminal commands, Anaconda, Git, or Administrator password required.
+
+1. Download **`Install_CEtools_Windows.bat`** from this repository.
+2. Double-click `Install_CEtools_Windows.bat` (if Windows SmartScreen shows *"Windows protected your PC"*, click **More info** → **Run anyway** once).
+3. Wait 1–2 minutes while it automatically sets up an isolated Python 3.10 environment and creates a **`CEtools`** shortcut on your Desktop.
+4. From then on, simply **double-click `CEtools` on your Desktop** to launch the app in your browser!
+   - Every time you open `CEtools`, it checks GitHub for updates and asks if you want to update before launching.
+   - Double-clicking `CEtools` while it is already running lets you either reopen the browser tab or cleanly stop the background server.
+
 ### Option A: Git Clone + Conda (Manual / Cross-Platform)
 This option uses the terminal to clone the repository. It is the best choice because you can instantly download future app updates with a single command.
 
