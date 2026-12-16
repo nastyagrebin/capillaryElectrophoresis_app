@@ -149,6 +149,42 @@ class MiscController:
         self.cat_cov_show_overlay = pn.widgets.Checkbox(name="Show text overlay", value=True)
         self.reg_show_overlay.param.watch(self._update_reg, "value")
         self.cat_cov_show_overlay.param.watch(self._update_cat_cov, "value")
+
+        # ---- V3 Dataset Quality & Diagnostic Plots ----
+        self.diag_select = pn.widgets.Select(
+            name="Diagnostic Check",
+            options=[
+                "Signal Depth vs. Richness Bias (total_auc vs. richness)",
+                "ROI Capture Ratio (roi_auc / total_auc)",
+                "Dominance Skew (Effective Diversity hill_q1 vs. Peak Count richness)",
+                "Peak vs. Continuous Diversity Concordance (shannon vs. continuous_shannon)",
+                "Run-Order / Instrument Drift Check (Order/Time vs. total_auc)",
+            ],
+            value="Signal Depth vs. Richness Bias (total_auc vs. richness)",
+            width=480,
+        )
+        self.diag_color_col = pn.widgets.Select(name="Color by (optional)", options=["None"], value="None", width=180)
+        self.diag_order_col = pn.widgets.Select(name="Run-order / Drift X col (for Drift Check)", options=["Auto"], value="Auto", width=220)
+        self.diag_run_btn = pn.widgets.Button(name="Generate Diagnostic Plot", button_type="success", width=180)
+        self.diag_run_btn.on_click(self._update_diagnostic)
+        self.diag_caption = pn.widgets.TextInput(placeholder="Optional caption...", value="", width=200)
+        self.diag_send_btn = pn.widgets.Button(name="Send to HTML", button_type="primary", disabled=True, width=120)
+        self.diag_send_btn.on_click(self._on_send_diag_to_html)
+        self.diag_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 10))
+        self.last_diag_fig = None
+        self.last_diag_title = ""
+        self.diag_interp_md = pn.pane.Markdown(
+            "_Select a diagnostic check above and click **Generate Diagnostic Plot** to inspect potential dataset biases with a plain-English interpretation._",
+            styles={
+                "background": "#f8fafc",
+                "border-left": "4px solid #94a3b8",
+                "padding": "10px 14px",
+                "border-radius": "4px",
+                "color": "#334155",
+            },
+            sizing_mode="stretch_width",
+        )
+        self.diag_plot_pane = pn.pane.Bokeh(sizing_mode="fixed", width=680, height=420)
         
         self.section = pn.Column(
             pn.pane.Markdown("## Miscellaneous Visualizations\nUpload standalone files, or let the session automatically bridge generated data here."),
@@ -188,6 +224,12 @@ class MiscController:
             pn.Row(self.cat_cov_vars, pn.Spacer(width=12), self.cat_cov_show_overlay, self.cat_cov_btn, self.cat_cov_caption, self.cat_cov_send_btn, self.cat_cov_send_status),
             self.cat_cov_status,
             self.cat_cov_plot_pane,
+            pn.layout.Divider(),
+            pn.pane.Markdown("### Dataset Quality & Diagnostic Plots (V3)\n_Check for hidden technical biases (signal depth, ROI clipping, single-peak dominance, peak-calling divergence, or run-order drift)._"),
+            pn.Row(self.diag_select, self.diag_color_col, self.diag_order_col),
+            pn.Row(self.diag_run_btn, pn.Spacer(width=12), self.diag_caption, self.diag_send_btn, self.diag_send_status),
+            self.diag_interp_md,
+            self.diag_plot_pane,
             sizing_mode="stretch_width"
         )
 
@@ -360,6 +402,10 @@ class MiscController:
         self.slice_col.options = cols
         if cols: self.slice_col.value = cols[0]
         self._update_slicing_ui()
+
+        self.diag_color_col.options = ["None"] + cols
+        self.diag_order_col.options = ["Auto"] + num_cols
+        self.diag_order_col.value = "Auto"
             
         # Do not automatically update plots here. Let user hit Visualize.
 
@@ -853,6 +899,294 @@ class MiscController:
             "caption": self.cat_cov_caption.value.strip() if self.cat_cov_caption.value else ""
         }
         self._send_plot_to_html(entry, self.cat_cov_send_status)
+
+    def _set_diag_card(self, level: str, title: str, body: str):
+        colors = {
+            "ok": ("#f0fdf4", "#16a34a", "#14532d"),
+            "warn": ("#fffbeb", "#d97706", "#78350f"),
+            "alert": ("#fef2f2", "#dc2626", "#7f1d1d"),
+            "info": ("#f8fafc", "#64748b", "#334155"),
+        }
+        bg, border, fg = colors.get(level, colors["info"])
+        self.diag_interp_md.styles = {
+            "background": bg,
+            "border-left": f"4px solid {border}",
+            "padding": "10px 14px",
+            "border-radius": "4px",
+            "color": fg,
+        }
+        self.diag_interp_md.object = f"**{title}**\n\n{body}"
+
+    def _update_diagnostic(self, *_):
+        self.diag_plot_pane.object = None
+        self.last_diag_fig = None
+        self.diag_send_btn.disabled = True
+        self.diag_send_status.object = ""
+
+        df_src = self._get_df()
+        if df_src is None or df_src.empty:
+            self._set_diag_card("alert", "No Data Loaded", "Merge or bridge Alpha Diversity and Metadata tables above first.")
+            return
+
+        choice = str(self.diag_select.value or "")
+        color_col = self.diag_color_col.value
+        backend = "svg" if self.svg_export.value else "canvas"
+        samples_idx = [str(i) for i in df_src.index]
+
+        def _make_scatter(x_vals, y_vals, sids, x_label, y_label, title, color_vals=None, diag_line=False, trend_line=False):
+            p = figure(
+                width=680, height=420, title=title,
+                x_axis_label=x_label, y_axis_label=y_label,
+                tools="pan,wheel_zoom,box_zoom,reset,save",
+                active_scroll=None, output_backend=backend,
+            )
+            renderers = []
+            if color_vals is not None:
+                uniq = sorted(set(str(v) for v in color_vals))
+                pal = common_plot._palette(max(1, len(uniq)))
+                for idx_g, g in enumerate(uniq):
+                    mask = [i for i, v in enumerate(color_vals) if str(v) == g]
+                    src_g = ColumnDataSource(data=dict(
+                        x=[x_vals[i] for i in mask],
+                        y=[y_vals[i] for i in mask],
+                        sample=[sids[i] for i in mask],
+                        group=[g] * len(mask),
+                    ))
+                    r = p.circle(
+                        "x", "y", source=src_g, size=8,
+                        fill_color=pal[idx_g % len(pal)], fill_alpha=0.82,
+                        line_color="#1e293b", line_width=0.5,
+                        legend_label=g[:20],
+                    )
+                    renderers.append(r)
+                if p.legend:
+                    p.legend.click_policy = "hide"
+                    p.add_layout(p.legend[0], "right")
+            else:
+                src = ColumnDataSource(data=dict(
+                    x=x_vals, y=y_vals, sample=sids, group=["All"] * len(sids),
+                ))
+                r = p.circle(
+                    "x", "y", source=src, size=8,
+                    fill_color="#2563eb", fill_alpha=0.82,
+                    line_color="#1e293b", line_width=0.5,
+                )
+                renderers.append(r)
+
+            if diag_line and len(x_vals) > 0:
+                hi = float(max(np.max(x_vals), np.max(y_vals)))
+                p.line([0.0, hi], [0.0, hi], line_color="#64748b", line_dash="dashed", line_width=1.4, legend_label="Perfect evenness (y = x)")
+            if trend_line and len(x_vals) >= 3:
+                try:
+                    slope, intercept, _, _, _ = stats.linregress(x_vals, y_vals)
+                    xs_line = np.linspace(float(np.min(x_vals)), float(np.max(x_vals)), 50)
+                    p.line(xs_line, slope * xs_line + intercept, line_color="#dc2626", line_dash="dashed", line_width=1.6)
+                except Exception:
+                    pass
+
+            p.add_tools(HoverTool(
+                renderers=renderers,
+                tooltips=[("Sample", "@sample"), ("Group", "@group"), (x_label, "@x{0.000}"), (y_label, "@y{0.000}")],
+            ))
+            return p
+
+        def _get_pair(cx, cy):
+            if cx not in df_src.columns or cy not in df_src.columns:
+                return None
+            xs = pd.to_numeric(df_src[cx], errors="coerce")
+            ys = pd.to_numeric(df_src[cy], errors="coerce")
+            valid = xs.notna() & ys.notna() & np.isfinite(xs) & np.isfinite(ys)
+            sub_idx = np.where(valid.to_numpy())[0]
+            if len(sub_idx) < 3:
+                return None
+            cvals = None
+            if color_col and color_col != "None" and color_col in df_src.columns:
+                cvals = [str(df_src[color_col].iloc[i]) for i in sub_idx]
+            return (
+                xs.iloc[sub_idx].to_numpy(dtype=float),
+                ys.iloc[sub_idx].to_numpy(dtype=float),
+                [samples_idx[i] for i in sub_idx],
+                cvals,
+            )
+
+        try:
+            if choice.startswith("Signal Depth"):
+                pair = _get_pair("total_auc", "richness")
+                if pair is None:
+                    self._set_diag_card("alert", "Missing Columns", "Requires `total_auc` and `richness` from the Alpha Diversity tab.")
+                    return
+                xv, yv, sids, cvals = pair
+                rho, pval = stats.spearmanr(xv, yv)
+                title = f"Diagnostic: Signal Depth vs. Richness (Spearman rho={rho:.2f}, p={pval:.2e})"
+                fig = _make_scatter(xv, yv, sids, "Total AUC (Signal Depth)", "Peak Richness (# peaks)", title, cvals, trend_line=True)
+                if abs(rho) > 0.4 and pval < 0.05:
+                    self._set_diag_card(
+                        "warn",
+                        f"Potential Signal-Depth Bias Detected (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Samples with stronger overall fluorescence/injection signal are systematically showing more (or fewer) detected peaks. "
+                        "In biology, this can make more concentrated samples look artificially 'more diverse' simply because minor peaks rise above a fixed prominence cutoff. "
+                        "**Recommendation:** Switch Alpha Diversity prominence mode to `snr_adaptive`, verify PQN normalization was applied, or cross-check findings with threshold-free `continuous_shannon`.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "ok",
+                        f"Healthy: Minimal Signal-Depth Bias (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Detected peak count is not strongly driven by total sample signal intensity. Differences in richness between biological groups are unlikely to be a simple dilution or injection-strength artifact.",
+                    )
+
+            elif choice.startswith("ROI Capture"):
+                pair = _get_pair("total_auc", "roi_auc")
+                if pair is None:
+                    self._set_diag_card("alert", "Missing Columns", "Requires `total_auc` and `roi_auc` from the Alpha Diversity tab.")
+                    return
+                tot, roi_a, sids, cvals = pair
+                ratio = np.where(tot > 0, 100.0 * roi_a / tot, np.nan)
+                ok_m = np.isfinite(ratio)
+                ratio, sids = ratio[ok_m], [sids[i] for i in np.where(ok_m)[0]]
+                cvals = [cvals[i] for i in np.where(ok_m)[0]] if cvals is not None else None
+                order = np.argsort(ratio)
+                ratio_s = ratio[order]
+                sids_s = [sids[i] for i in order]
+                cvals_s = [cvals[i] for i in order] if cvals is not None else None
+                x_ord = np.arange(1, len(ratio_s) + 1, dtype=float)
+                med = float(np.median(ratio_s))
+                low_n = int(np.sum(ratio_s < 50.0))
+                title = f"Diagnostic: ROI Capture Ratio (Median = {med:.1f}%)"
+                fig = _make_scatter(x_ord, ratio_s, sids_s, "Samples (sorted lowest to highest)", "ROI AUC / Total AUC (%)", title, cvals_s)
+                fig.line([1, len(ratio_s)], [med, med], line_color="#16a34a", line_dash="dashed", line_width=1.5)
+                if med < 60.0 or low_n > 0:
+                    self._set_diag_card(
+                        "warn",
+                        f"Signal Outside ROI Warning (Median = {med:.1f}%, {low_n} samples < 50%)",
+                        "A large share of total electropherogram signal falls outside your chosen ROI window for at least some samples. "
+                        "This usually means either (1) large uninformative injection/dye fronts remain outside the ROI, (2) COW alignment shifted peaks out of the ROI for outlier samples, or (3) your ROI bounds are cutting off real biological peaks. "
+                        "**Recommendation:** Hover over the lowest-ratio samples to inspect them in the Alignment tab.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "ok",
+                        f"Healthy: Consistent ROI Coverage (Median = {med:.1f}%)",
+                        "Across the cohort, the majority of each trace's signal falls cleanly inside the selected ROI with no extreme drop-outs.",
+                    )
+
+            elif choice.startswith("Dominance Skew"):
+                pair = _get_pair("richness", "hill_q1")
+                if pair is None:
+                    self._set_diag_card("alert", "Missing Columns", "Requires `richness` and `hill_q1` from the Alpha Diversity tab.")
+                    return
+                xv, yv, sids, cvals = pair
+                even_ratio = np.where(xv > 0, yv / xv, np.nan)
+                med_r = float(np.nanmedian(even_ratio))
+                title = f"Diagnostic: Effective Diversity (Hill q1) vs. Peak Count (Median ratio = {med_r:.2f})"
+                fig = _make_scatter(xv, yv, sids, "Peak Count (Richness, Hill q=0)", "Effective Diversity (Hill q=1 = exp(Shannon))", title, cvals, diag_line=True)
+                if med_r < 0.35:
+                    self._set_diag_card(
+                        "warn",
+                        f"Strong Single-Peak Dominance (Median Hill q1 / Richness = {med_r:.2f})",
+                        "Samples have many detectable peaks, yet their effective diversity is much smaller than the peak count (points lie far below the dashed equality line). "
+                        "This is classic for glycogen-enriched or single-component-dominated traces where 1–2 massive peaks account for most of the area. "
+                        "**Recommendation:** Standard Shannon/Simpson will mostly reflect that dominant peak. Try the **Square-Root (Hellinger)** abundance transform in Alpha Diversity to give minor oligosaccharide/glycan peaks fair weight.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "ok",
+                        f"Balanced Peak Abundances (Median Hill q1 / Richness = {med_r:.2f})",
+                        "Peak areas are reasonably distributed across detected peaks rather than completely dominated by a single massive feature. Standard raw-area Shannon and Hill numbers are well-behaved here.",
+                    )
+
+            elif choice.startswith("Peak vs. Continuous"):
+                c_col = "continuous_shannon" if "continuous_shannon" in df_src.columns else "continuous_hill_q1"
+                pair = _get_pair("shannon", c_col)
+                if pair is None:
+                    self._set_diag_card("alert", "Missing Columns", "Requires `shannon` and `continuous_shannon` from the Alpha Diversity tab.")
+                    return
+                xv, yv, sids, cvals = pair
+                rho, pval = stats.spearmanr(xv, yv)
+                title = f"Diagnostic: Peak vs. Continuous Diversity (Spearman rho={rho:.2f}, p={pval:.2e})"
+                fig = _make_scatter(xv, yv, sids, "Peak-Based Shannon Entropy", f"Threshold-Free {c_col}", title, cvals, trend_line=True)
+                if rho >= 0.6 and pval < 0.05:
+                    self._set_diag_card(
+                        "ok",
+                        f"Strong Concordance (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Peak-based Shannon diversity agrees strongly with threshold-free continuous spectral entropy. "
+                        "This is reassuring: your diversity conclusions are robust and not an artifact of the peak-finding prominence threshold.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "warn",
+                        f"Divergence Between Peak and Continuous Diversity (rho = {rho:.2f}, p = {pval:.2e})",
+                        "Peak-based and threshold-free continuous diversity do not track closely. "
+                        "In CE data, this commonly happens when broad unresolved humps (such as polymeric/glycogen envelopes) carry lots of fluorescence that discrete peak-calling misses or splits inconsistently. "
+                        "**Recommendation:** Report `continuous_shannon` and `rao_q` alongside peak-based metrics, and double-check that the legacy sliding-window baseline is set to 0.",
+                    )
+
+            else:  # Run-Order / Instrument Drift Check
+                x_choice = self.diag_order_col.value
+                x_col = None
+                if x_choice and x_choice != "Auto" and x_choice in df_src.columns:
+                    x_col = x_choice
+                else:
+                    import re as _re
+                    for c in df_src.columns:
+                        if _re.search(r"order|run|seq|inject|batch|plate|time", str(c), _re.I):
+                            s_try = pd.to_numeric(df_src[c], errors="coerce")
+                            if s_try.notna().sum() >= 3:
+                                x_col = c
+                                break
+                y_col = "total_auc" if "total_auc" in df_src.columns else ("roi_auc" if "roi_auc" in df_src.columns else "shannon")
+                if x_col is None or y_col not in df_src.columns:
+                    self._set_diag_card(
+                        "info",
+                        "Select a Run-Order Column",
+                        "No numeric run-order/batch/time column was auto-detected. Pick a numeric column from **Run-order / Drift X col** above (e.g., injection order or batch number) and click Generate again.",
+                    )
+                    return
+                pair = _get_pair(x_col, y_col)
+                if pair is None:
+                    self._set_diag_card("alert", "Insufficient Numeric Data", f"Could not find >=3 finite pairs for `{x_col}` vs `{y_col}`.")
+                    return
+                xv, yv, sids, cvals = pair
+                rho, pval = stats.spearmanr(xv, yv)
+                title = f"Diagnostic: Run-Order Drift ({y_col} vs. {x_col}, rho={rho:.2f}, p={pval:.2e})"
+                fig = _make_scatter(xv, yv, sids, x_col, y_col, title, cvals, trend_line=True)
+                if abs(rho) > 0.35 and pval < 0.05:
+                    self._set_diag_card(
+                        "warn",
+                        f"Instrument / Run-Order Drift Detected (rho = {rho:.2f}, p = {pval:.2e})",
+                        f"`{y_col}` systematically trends across `{x_col}`. In capillary electrophoresis, this often reflects capillary coating wear, buffer depletion, laser drift, or sample evaporation over long batches. "
+                        "**Recommendation:** Verify that PQN normalization and COW alignment were applied to the full dataset, and check whether your biological groups were randomized across run order.",
+                    )
+                else:
+                    self._set_diag_card(
+                        "ok",
+                        f"Stable Across Run Order (rho = {rho:.2f}, p = {pval:.2e})",
+                        f"No systematic drift was detected in `{y_col}` across `{x_col}`. Instrument performance appears consistent over the run.",
+                    )
+
+            self.last_diag_fig = fig
+            self.last_diag_title = title
+            self.diag_plot_pane.object = fig
+            self.diag_send_btn.disabled = False
+        except Exception as e:
+            self._set_diag_card("alert", "Diagnostic Failed", f"Error generating diagnostic plot: {e}")
+
+    def _on_send_diag_to_html(self, _=None):
+        if self.last_diag_fig is None:
+            return
+        import re
+        safe_t = re.sub(r"[^a-zA-Z0-9_]", "_", str(self.diag_select.value or "diagnostic"))[:40]
+        cap = self.diag_caption.value.strip() if self.diag_caption.value else ""
+        if not cap and self.diag_interp_md.object:
+            cap = self.diag_interp_md.object.replace("\n\n", " — ")
+        entry = {
+            "id": f"misc_diag_{safe_t}",
+            "type": "misc_diagnostic",
+            "category": "Miscellaneous",
+            "title": self.last_diag_title or "Dataset Quality Diagnostic",
+            "figure": self.last_diag_fig,
+            "caption": cap,
+        }
+        self._send_plot_to_html(entry, self.diag_send_status)
 
 def build_misc_section():
 

@@ -54,7 +54,7 @@ class NormalizationController:
     apply_total_area_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Normalize by Total Area (L1)", button_type="primary", disabled=True))
     apply_all_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Apply Chosen Parameters to ALL Samples", button_type="success", disabled=True))
     skip_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Skip normalization (use input data)", button_type="danger", disabled=True))
-    ce_velocity_chk: pn.widgets.Checkbox = field(default_factory=lambda: pn.widgets.Checkbox(name="Apply CE velocity area correction (I / t_m)", value=False))
+    ce_velocity_chk: pn.widgets.Checkbox = field(default_factory=lambda: pn.widgets.Checkbox(name="Apply CE velocity area correction (I / t_m)", value=True))
     exploratory_chk: pn.widgets.Checkbox = field(default_factory=lambda: pn.widgets.Checkbox(name="Exploratory mode (10 random samples for fast tuning)", value=True))
     resample_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Resample 10", button_type="default", width=110))
 
@@ -103,6 +103,11 @@ class NormalizationController:
         # Top-level section
         self.section = pn.Column(
             pn.pane.Markdown("### Normalization (Internal Standard Peak, PQN, or Total Area)"),
+            pn.pane.Markdown(
+                "_**Performance note:** Applying normalization (especially PQN or peak AUC integration) to ALL samples on large cohorts may take several seconds. Tune parameters on the 10-sample exploratory preview first._",
+                styles={"color": "#555"},
+                sizing_mode="stretch_width",
+            ),
             pn.Row(self.exploratory_chk, self.resample_btn, pn.Spacer(width=12), self.ce_velocity_chk),
             pn.Row(self.preproc_offset, self.asinh_toggle),
             self.before_pane,

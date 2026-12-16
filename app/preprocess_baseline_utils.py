@@ -83,7 +83,7 @@ class BaselineController:
         value="arPLS (Auto, Recommended)",
         width=240,
     ))
-    log10_lam: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Smoothness log10(lambda)", value=6.0, step=0.5, start=2.0, end=10.0, width=165))
+    log10_lam: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Smoothness log10(lambda)", value=8.0, step=0.5, start=2.0, end=10.0, width=165))
     asls_p: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Asymmetry p (AsLS)", value=0.01, step=0.005, start=0.0001, end=0.5, width=150, visible=False))
     median_window: pn.widgets.IntInput = field(default_factory=lambda: pn.widgets.IntInput(name="Median Window (pts)", value=501, step=50, start=11, end=5001, width=150, visible=False))
     baseline_start: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Baseline Start (min)", value=0.0, width=150, visible=False))
@@ -124,7 +124,8 @@ class BaselineController:
                 self.baseline_start, self.baseline_end,
             ),
             pn.pane.Markdown(
-                "_Changes to the controls do not auto-refresh. Click **Show baseline subtraction preview** to update the plots._",
+                "_Changes to the controls do not auto-refresh. Click **Show baseline subtraction preview** to update the plots. "
+                "**Performance note:** Applying arPLS/AsLS baseline subtraction to ALL samples on large cohorts is computationally heavy and may take several seconds to a minute._",
                 styles={"color": "#555"},
                 sizing_mode="stretch_width",
             ),

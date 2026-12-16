@@ -183,6 +183,11 @@ class AlignmentController:
             self.cow_exploratory_row,
             pn.Row(self.targets_input, self.reference_sample, self.cow_segments, self.cow_slack),
             pn.Row(self.finalize_btn, pn.Spacer(width=10), self.cow_apply_all_btn),
+            pn.pane.Markdown(
+                "_**Performance note:** Applying Auto Elastic (COW) alignment to ALL samples on large cohorts is computationally intensive and may take 30–120+ seconds. Always tune COW parameters on the 10-sample exploratory preview first._",
+                styles={"color": "#555"},
+                sizing_mode="stretch_width",
+            ),
             self.distortion_md,
             self.anchor_section,
             pn.layout.Divider(),

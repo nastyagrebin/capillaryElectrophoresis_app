@@ -125,9 +125,14 @@ def nmf_group_importance_dashboard_stable(
     stats["q_value"] = _bh_fdr(stats["p_value"].to_numpy())
     stats = stats.sort_values(["q_value", "p_value"], ascending=[True, True])
 
+    detected_mode = _detect_decomp_type(basis_cols)
+    info_mode = basis_info.get("mode") if isinstance(basis_info, dict) else None
+    active_mode = info_mode if (info_mode == detected_mode and basis_info is not None) else detected_mode
+    feat_label = "Peak" if active_mode == "consensus_peaks" else ("Motif" if active_mode == "true_nmf" else "Basis")
+
     all_bases_numerical = stats.sort_values("basis_index").index.tolist()
     most_significant = stats.index[0]
-    basis_sel = pn.widgets.Select(name="Inspect basis", options=all_bases_numerical, value=most_significant, width=220)
+    basis_sel = pn.widgets.Select(name=f"Inspect {feat_label.lower()}", options=all_bases_numerical, value=most_significant, width=240)
 
     sio = io.StringIO()
     stats.to_csv(sio)
@@ -154,9 +159,6 @@ def nmf_group_importance_dashboard_stable(
     if lo >= hi:
         lo, hi = 0.0, 1.0
     K = len(basis_cols)
-    detected_mode = _detect_decomp_type(basis_cols)
-    info_mode = basis_info.get("mode") if isinstance(basis_info, dict) else None
-    active_mode = info_mode if (info_mode == detected_mode and basis_info is not None) else detected_mode
 
     import CEtools as cet
     recon_note = ""
@@ -227,7 +229,7 @@ def nmf_group_importance_dashboard_stable(
 
     sig_fig = figure(
         width=800, height=200,
-        title=f"NMF Basis Significance ({group_col})",
+        title=f"NMF {feat_label} Significance ({group_col})",
         x_axis_label="Pseudotime",
         tools="hover,save,pan,wheel_zoom,box_zoom,reset",
         toolbar_location="above",
@@ -253,7 +255,7 @@ def nmf_group_importance_dashboard_stable(
     sig_fig.x_range.js_on_change('start', callback)
     sig_fig.x_range.js_on_change('end', callback)
     
-    basis_axis = LinearAxis(x_range_name="basis", axis_label="Basis Number")
+    basis_axis = LinearAxis(x_range_name="basis", axis_label=f"{feat_label} Number")
     sig_fig.add_layout(basis_axis, 'above')
     
     sig_fig.rect(
@@ -266,7 +268,7 @@ def nmf_group_importance_dashboard_stable(
 
     hover = sig_fig.select(dict(type=HoverTool))[0]
     hover.tooltips = [
-        ("Basis", "@basis_name (@basis_index)"),
+        (feat_label, "@basis_name (@basis_index)"),
         ("q-value", "@q_value{%0.2e}"),
         ("Pseudotime", "@pseudotime{0.00}")
     ]
@@ -297,7 +299,7 @@ def nmf_group_importance_dashboard_stable(
 
     pval_fig = figure(
         width=800, height=200,
-        title=f"NMF Basis Significance (p-value, {group_col})",
+        title=f"NMF {feat_label} Significance (p-value, {group_col})",
         x_axis_label="Pseudotime",
         tools="hover,save,pan,wheel_zoom,box_zoom,reset",
         toolbar_location="above",
@@ -313,7 +315,7 @@ def nmf_group_importance_dashboard_stable(
     pval_fig.x_range.js_on_change('start', callback)
     pval_fig.x_range.js_on_change('end', callback)
     
-    basis_axis_p = LinearAxis(x_range_name="basis", axis_label="Basis Number")
+    basis_axis_p = LinearAxis(x_range_name="basis", axis_label=f"{feat_label} Number")
     pval_fig.add_layout(basis_axis_p, 'above')
     
     pval_fig.rect(
@@ -326,7 +328,7 @@ def nmf_group_importance_dashboard_stable(
     
     hover_p = pval_fig.select(dict(type=HoverTool))[0]
     hover_p.tooltips = [
-        ("Basis", "@basis_name (@basis_index)"),
+        (feat_label, "@basis_name (@basis_index)"),
         ("p-value", "@p_value{%0.2e}"),
         ("Pseudotime", "@pseudotime{0.00}")
     ]
@@ -447,18 +449,229 @@ def nmf_group_importance_dashboard_stable(
     # initial render
     _update_jitter()
 
-    return pn.Column(
-        pn.pane.Markdown("**Differential basis stats (Kruskal + BH-FDR)**"),
+    # Dedicated Enriched Peaks / Motifs visualization
+    group_color_map = {str(g): palette[i % len(palette)] for i, g in enumerate(groups)}
+    has_motif_waveforms = (
+        active_mode == "true_nmf"
+        and isinstance(basis_info, dict)
+        and "H_motifs" in basis_info
+        and "grid" in basis_info
+        and len(basis_info["H_motifs"]) == K
+    )
+
+    enrich_widgets = []
+    if has_motif_waveforms:
+        motif_grid_e = np.asarray(basis_info["grid"], dtype=float)
+        H_motifs_e = np.asarray(basis_info["H_motifs"], dtype=float)
+        stagger_slider = pn.widgets.FloatSlider(
+            name="Stagger motifs vertically (offset)",
+            start=0.0, end=0.8, step=0.05, value=0.15, width=280,
+        )
+        enrich_fig = figure(
+            width=850, height=max(380, min(680, 260 + 20 * K)),
+            title=f"Enriched NMF Motifs by {group_col} (solid = q<0.05, dashed = p<0.05, gray = NS)",
+            x_axis_label="Pseudotime",
+            y_axis_label="Motif Intensity (+ vertical stagger)",
+            tools="pan,wheel_zoom,box_zoom,reset,save",
+            toolbar_location="above",
+            x_range=recon_fig.x_range,
+            active_scroll=None,
+        )
+        if svg_export_mode:
+            enrich_fig.output_backend = "svg"
+        motif_sources = []
+        renderers = []
+        for k in range(K):
+            row_s = stats_sorted.iloc[k]
+            bname = str(row_s["basis"])
+            qv = float(row_s["q_value"])
+            pv = float(row_s["p_value"])
+            g_means = {str(g): float(row_s.get(f"mean[{g}]", np.nan)) for g in groups}
+            valid_means = {g: v for g, v in g_means.items() if np.isfinite(v)}
+            enriched_g = max(valid_means, key=valid_means.get) if valid_means else str(groups[0])
+            if qv < 0.05:
+                lcolor = group_color_map[enriched_g]
+                ldash = "solid"
+                lwidth = 2.4
+                lalpha = 0.95
+                leg_lbl = f"Enriched in {enriched_g} (q<0.05)"
+                sig_str = f"q={qv:.2e} (FDR<0.05)"
+            elif pv < 0.05:
+                lcolor = group_color_map[enriched_g]
+                ldash = "dashed"
+                lwidth = 1.8
+                lalpha = 0.85
+                leg_lbl = f"Nominal in {enriched_g} (p<0.05)"
+                sig_str = f"p={pv:.2e}, q={qv:.2e} (nominal)"
+            else:
+                lcolor = "#cbd5e1"
+                ldash = "solid"
+                lwidth = 1.0
+                lalpha = 0.6
+                leg_lbl = "Not significant (p>=0.05)"
+                sig_str = f"p={pv:.2e}, q={qv:.2e} (NS)"
+
+            y_init = H_motifs_e[k] + k * float(stagger_slider.value)
+            src_k = ColumnDataSource(data=dict(
+                x=motif_grid_e,
+                y=y_init,
+                raw_y=H_motifs_e[k],
+                feature=[bname] * len(motif_grid_e),
+                enriched=[enriched_g] * len(motif_grid_e),
+                sig=[sig_str] * len(motif_grid_e),
+            ))
+            motif_sources.append((k, src_k))
+            r_k = enrich_fig.line(
+                "x", "y", source=src_k,
+                line_color=lcolor, line_dash=ldash, line_width=lwidth, line_alpha=lalpha,
+                legend_label=leg_lbl,
+            )
+            renderers.append(r_k)
+
+        enrich_fig.add_tools(HoverTool(
+            renderers=renderers,
+            tooltips=[
+                ("Motif", "@feature"),
+                ("Enriched in", "@enriched"),
+                ("Significance", "@sig"),
+                ("Pseudotime", "@x{0.000}"),
+                ("Motif Intensity", "@raw_y{0.000}"),
+            ],
+        ))
+        if enrich_fig.legend:
+            enrich_fig.legend.click_policy = "hide"
+            enrich_fig.add_layout(enrich_fig.legend[0], "right")
+
+        def _on_stagger_change(event):
+            off = float(event.new)
+            for k_idx, src_k in motif_sources:
+                src_k.data["y"] = H_motifs_e[k_idx] + k_idx * off
+
+        stagger_slider.param.watch(_on_stagger_change, "value")
+        enrich_widgets = [
+            pn.pane.Markdown(
+                f"**Enriched {feat_label}s by {group_col}** — _Solid bold = FDR q < 0.05; dashed = nominal p < 0.05; gray = not significant. Click legend entries to toggle groups._",
+                styles={"color": "#334155", "font-size": "0.92em"},
+            ),
+            pn.Row(stagger_slider),
+            pn.Row(pn.pane.Bokeh(enrich_fig), sizing_mode="stretch_width"),
+        ]
+    else:
+        enrich_fig = figure(
+            width=850, height=340,
+            title=f"Enriched {feat_label}s by {group_col} (solid = q<0.05, dashed = p<0.05, gray = NS)",
+            x_axis_label="Pseudotime",
+            y_axis_label="Scaled Peak Profile (asinh)",
+            tools="pan,wheel_zoom,box_zoom,reset,save",
+            toolbar_location="above",
+            x_range=recon_fig.x_range,
+            active_scroll=None,
+        )
+        if svg_export_mode:
+            enrich_fig.output_backend = "svg"
+        renderers = []
+        for k in range(K):
+            row_s = stats_sorted.iloc[k]
+            bname = str(row_s["basis"])
+            qv = float(row_s["q_value"])
+            pv = float(row_s["p_value"])
+            g_means = {str(g): float(row_s.get(f"mean[{g}]", np.nan)) for g in groups}
+            valid_means = {g: v for g, v in g_means.items() if np.isfinite(v)}
+            enriched_g = max(valid_means, key=valid_means.get) if valid_means else str(groups[0])
+            max_m = max(valid_means.values()) if valid_means else 1.0
+            if not np.isfinite(max_m) or max_m <= 0:
+                max_m = 1.0
+            y_curve = np.arcsinh(A_eval[:, k] * max_m)
+            # Only plot points where curve > 1e-4 of its max to keep hover snappy and clean
+            peak_max = float(np.max(y_curve)) if y_curve.size else 0.0
+            mask = y_curve >= (1e-3 * peak_max) if peak_max > 0 else np.ones_like(y_curve, dtype=bool)
+            if np.sum(mask) < 2:
+                mask = np.ones_like(y_curve, dtype=bool)
+            t_sub = t_eval[mask]
+            y_sub = y_curve[mask]
+
+            if qv < 0.05:
+                lcolor = group_color_map[enriched_g]
+                ldash = "solid"
+                lwidth = 2.6
+                lalpha = 0.95
+                leg_lbl = f"Enriched in {enriched_g} (q<0.05)"
+                sig_str = f"q={qv:.2e} (FDR<0.05)"
+            elif pv < 0.05:
+                lcolor = group_color_map[enriched_g]
+                ldash = "dashed"
+                lwidth = 1.9
+                lalpha = 0.85
+                leg_lbl = f"Nominal in {enriched_g} (p<0.05)"
+                sig_str = f"p={pv:.2e}, q={qv:.2e} (nominal)"
+            else:
+                lcolor = "#cbd5e1"
+                ldash = "solid"
+                lwidth = 1.0
+                lalpha = 0.55
+                leg_lbl = "Not significant (p>=0.05)"
+                sig_str = f"p={pv:.2e}, q={qv:.2e} (NS)"
+
+            src_k = ColumnDataSource(data=dict(
+                x=t_sub,
+                y=y_sub,
+                feature=[bname] * len(t_sub),
+                center=[float(pseudotimes[k])] * len(t_sub),
+                enriched=[enriched_g] * len(t_sub),
+                sig=[sig_str] * len(t_sub),
+            ))
+            r_k = enrich_fig.line(
+                "x", "y", source=src_k,
+                line_color=lcolor, line_dash=ldash, line_width=lwidth, line_alpha=lalpha,
+                legend_label=leg_lbl,
+            )
+            renderers.append(r_k)
+
+        enrich_fig.add_tools(HoverTool(
+            renderers=renderers,
+            tooltips=[
+                (feat_label, "@feature"),
+                ("Center (pt)", "@center{0.000}"),
+                ("Enriched in", "@enriched"),
+                ("Significance", "@sig"),
+            ],
+        ))
+        if enrich_fig.legend:
+            enrich_fig.legend.click_policy = "hide"
+            enrich_fig.add_layout(enrich_fig.legend[0], "right")
+
+        enrich_widgets = [
+            pn.pane.Markdown(
+                f"**Enriched {feat_label}s by {group_col}** — _Solid bold = FDR q < 0.05; dashed = nominal p < 0.05; gray = not significant. Click legend entries to toggle groups._",
+                styles={"color": "#334155", "font-size": "0.92em"},
+            ),
+            pn.Row(pn.pane.Bokeh(enrich_fig), sizing_mode="stretch_width"),
+        ]
+
+    # Assemble dashboard: omit 1D pseudotime bar-strip plots for True NMF motifs
+    layout_items = [
+        pn.pane.Markdown(f"**Differential {feat_label.lower()} stats (Kruskal + BH-FDR)**"),
         pn.pane.Markdown(recon_note, styles={"color": "#475569", "font-size": "0.92em"}),
         stats_pane,
         pn.Row(download_btn),
         pn.layout.Divider(),
         pn.Row(pn.pane.Bokeh(recon_fig), sizing_mode="stretch_width"),
-        pn.Row(pn.pane.Bokeh(sig_fig), sizing_mode="stretch_width"),
-        pn.Row(pn.pane.Bokeh(pval_fig), sizing_mode="stretch_width"),
+    ]
+    if active_mode != "true_nmf":
+        layout_items.extend([
+            pn.Row(pn.pane.Bokeh(sig_fig), sizing_mode="stretch_width"),
+            pn.Row(pn.pane.Bokeh(pval_fig), sizing_mode="stretch_width"),
+        ])
+    layout_items.extend([
+        pn.layout.Divider(),
+        *enrich_widgets,
         pn.layout.Divider(),
         pn.Row(basis_sel),
         pn.Row(pn.pane.Bokeh(jitter_fig), sizing_mode="stretch_width"),
+    ])
+
+    return pn.Column(
+        *layout_items,
         sizing_mode="stretch_width",
     )
 
@@ -602,13 +815,15 @@ class NMFMetaDashboardController:
         import common_plot
         cmap = LinearColorMapper(palette=common_plot.get_divergent_palette(256), low=-1.0, high=1.0, nan_color="lightgray")
         
-        # Determine ranges
+        # Determine ranges and feature label
+        reg_mode = _detect_decomp_type(cols)
+        reg_label = "Peak" if reg_mode == "consensus_peaks" else ("Motif" if reg_mode == "true_nmf" else "Basis")
         min_var = 1
         max_var = len(cols)
-        p = figure(title="Basis Regression Matrix (r-value)",
+        p = figure(title=f"{reg_label} Regression Matrix (r-value)",
                    x_range=(0.5, max_var - 0.5), y_range=(max_var + 0.5, 1.5), # Reversed y so top-left is (1, 2)
                    x_axis_location="above", width=850, height=600,
-                   x_axis_label="Basis #", y_axis_label="Basis #",
+                   x_axis_label=f"{reg_label} #", y_axis_label=f"{reg_label} #",
                    tools="hover,save,pan,wheel_zoom,box_zoom,reset", toolbar_location="right")
                    
         p.rect(x="var2", y="var1", width=1, height=1, source=plot_df,
@@ -628,7 +843,7 @@ class NMFMetaDashboardController:
             p.output_backend = "svg"
             
         self.last_reg_fig = p
-        pane = TitledPlotPane(p, title="Basis Regression Matrix", sizing_mode="fixed", width=850, height=600)
+        pane = TitledPlotPane(p, title=f"{reg_label} Regression Matrix", sizing_mode="fixed", width=850, height=600)
         self.basis_reg_container.clear()
         self.basis_reg_container.append(pane)
 

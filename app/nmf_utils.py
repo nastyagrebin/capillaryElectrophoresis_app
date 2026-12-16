@@ -94,12 +94,12 @@ class NMFController:
         self.peak_detect_mode = pn.widgets.Select(
             name="Peak Detection Mode",
             options={
-                "asinh + Local SNR (Best for minor peaks)": "asinh_snr",
+                "Linear Envelope SNR (Recommended for glycogen-enriched)": "linear_snr",
+                "asinh + Local SNR (High sensitivity for minor peaks)": "asinh_snr",
                 "2nd-Derivative (Peaks + Shoulders)": "second_deriv",
-                "Linear Envelope SNR": "linear_snr",
             },
-            value="asinh_snr",
-            width=250,
+            value="linear_snr",
+            width=290,
             visible=False,
         )
         self.l2_input = pn.widgets.FloatInput(name="L2 / Sparsity Penalty", value=1e-4, step=1e-4, start=0.0, width=160)
@@ -114,6 +114,9 @@ class NMFController:
 
         # ---------- Plots ----------
         self.recon_pane = TitledPlotPane(sizing_mode="stretch_width")
+        self.motif_stagger = pn.widgets.FloatSlider(
+            name="Stagger motifs vertically (offset)", start=0.0, end=0.8, step=0.05, value=0.15, width=260, visible=False
+        )
         self.motifs_pane = TitledPlotPane(sizing_mode="stretch_width", visible=False)
         self.heatmap_pane = TitledPlotPane(sizing_mode="stretch_width")
         self.H_motifs = None
@@ -165,6 +168,7 @@ class NMFController:
             pn.Row(self.l2_input, pn.Spacer(width=10), self.roi_lo, pn.Spacer(width=10), self.roi_hi, pn.Spacer(width=10), self.sample_select, pn.Spacer(width=10), self.asinh_toggle),
             pn.Row(self.preview_btn, pn.Spacer(width=12), self.calc_btn),
             self.recon_pane,
+            self.motif_stagger,
             self.motifs_pane,
             pn.layout.Divider(),
             pn.pane.Markdown("### Decomposition loadings heatmap"),
@@ -177,6 +181,7 @@ class NMFController:
 
         # ---------- Wire ----------
         self.decomp_mode.param.watch(self._on_mode_change, "value")
+        self.motif_stagger.param.watch(lambda *_: self._build_motifs_plot(), "value")
         self.preview_btn.on_click(self._on_preview)
         self.calc_btn.on_click(self._on_calculate)
         self.r_slider.param.watch(lambda *_: self._maybe_enable_preview(), "value")
@@ -334,22 +339,30 @@ class NMFController:
     def _build_motifs_plot(self):
         if self.H_motifs is None or self.motif_grid is None or self.H_df is None:
             self.motifs_pane.visible = False
+            self.motif_stagger.visible = False
             return
         import common_plot
         R = self.H_motifs.shape[0]
         pal = common_plot._palette(R)
+        stagger = float(self.motif_stagger.value or 0.0)
         p = bokeh.plotting.figure(
-            height=340, sizing_mode="stretch_width",
+            height=max(340, min(650, 260 + R * 22)) if stagger > 0 else 340,
+            sizing_mode="stretch_width",
             title="Learned NMF / MCR-ALS Spectral Motifs (H)",
-            x_axis_label="Pseudotime", y_axis_label="Motif Intensity (L2-normalized)",
+            x_axis_label="Pseudotime",
+            y_axis_label="Motif Intensity (staggered)" if stagger > 0 else "Motif Intensity (L2-normalized)",
             tools="pan,wheel_zoom,box_zoom,reset,save,hover",
         )
         for k in range(R):
             lbl = str(self.H_df.columns[k])
-            p.line(self.motif_grid, self.H_motifs[k], line_width=2, color=pal[k % len(pal)], alpha=0.9, legend_label=lbl)
+            y_vals = self.H_motifs[k] + k * stagger
+            src = bokeh.models.ColumnDataSource(dict(x=self.motif_grid, y=y_vals, motif=[lbl] * len(self.motif_grid)))
+            p.line("x", "y", source=src, line_width=2, color=pal[k % len(pal)], alpha=0.9, legend_label=lbl)
+        p.hover.tooltips = [("Motif", "@motif"), ("Pseudotime", "@x{0.000}"), ("Intensity", "@y{0.000}")]
         if p.legend:
             p.legend.click_policy = "hide"
             p.add_layout(p.legend[0], "right")
+        self.motif_stagger.visible = True
         self.motifs_pane.object = p
         self.motifs_pane.visible = True
         self.last_motifs_fig = p
@@ -422,6 +435,7 @@ class NMFController:
                 self._build_motifs_plot()
             else:
                 self.motifs_pane.visible = False
+                self.motif_stagger.visible = False
 
             from common_plot import get_continuous_palette
             cmap = get_continuous_palette(256)

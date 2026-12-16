@@ -111,11 +111,14 @@ def find_electropherogram_peaks(
     try:
         from scipy.signal import find_peaks as sp_find_peaks, peak_prominences, savgol_filter  # type: ignore
 
-        w = max(3, edge_smooth_window)
-        if w % 2 == 0:
-            w += 1
-        if y.size >= w:
-            y_edges = savgol_filter(y, window_length=w, polyorder=2)
+        if edge_smooth_window is not None and edge_smooth_window >= 3:
+            w = max(3, int(edge_smooth_window))
+            if w % 2 == 0:
+                w += 1
+            if y.size >= w:
+                y_edges = savgol_filter(y, window_length=w, polyorder=2)
+            else:
+                y_edges = y
         else:
             y_edges = y
 
@@ -286,13 +289,14 @@ def build_abundance_matrix(
     samples: Sequence[Tuple[np.ndarray, np.ndarray]],
     *,
     value: Literal["area", "height"] = "area",
+    area_transform: Literal["raw", "sqrt", "log1p"] = "raw",
     prominence: float = 0.02,
-    prominence_mode: Literal["absolute", "relative"] = "absolute",
+    prominence_mode: Literal["absolute", "relative", "snr_adaptive"] = "absolute",
     distance: Optional[int] = None,
     width: Optional[int] = None,
-    baseline_window_t: Optional[float] = 0.1,
+    baseline_window_t: Optional[float] = 0.0,
     roi: Tuple[float, float] = (0.0, 1.0),
-    edge_smooth_window: int = 11,
+    edge_smooth_window: int = 0,
 ) -> Tuple[List[List[Peak]], List[Dict[str, float]], List[float], List[float]]:
     """
     Peak-detect each sample and compute alpha diversity directly on peak areas/heights.
@@ -332,6 +336,11 @@ def build_abundance_matrix(
         )
 
         abund = np.array([p.area if value == "area" else p.height for p in peaks], dtype=float)
+        abund = np.maximum(abund, 0.0)
+        if area_transform == "sqrt":
+            abund = np.sqrt(abund)
+        elif area_transform == "log1p":
+            abund = np.arcsinh(abund)
 
         peaks_all.append(peaks)
         alpha_all.append(alpha_diversity(abund))
@@ -369,14 +378,24 @@ class DiversityController:
 
         # ---- Controls ----
         self.value_kind  = pn.widgets.Select(name="Peak value", options=["area", "height"], value="area", width=160)
+        self.area_transform = pn.widgets.Select(
+            name="Abundance transform",
+            options={
+                "Raw Area/Height (Standard)": "raw",
+                "Square-Root (Hellinger — down-weights dominant peaks)": "sqrt",
+                "asinh / Log-like (extreme dynamic range)": "log1p",
+            },
+            value="raw",
+            width=300,
+        )
         
         self.prominence = pn.widgets.FloatInput(name="Peak prominence (or SNR k)", value=0.05, step=0.005, width=190)
         self.prom_mode  = pn.widgets.Select(name="Prominence mode", options=["absolute", "relative", "snr_adaptive"], value="absolute", width=160)
         self.distance = pn.widgets.IntInput(name="Min peak distance (pts)", value=1, start=1, end=999, width=160)
         self.width = pn.widgets.IntInput(name="Min peak width (pts)", value=1, start=1, end=999, width=160)
-        self.baseline_window = pn.widgets.FloatInput(name="Sliding window baseline (t)", value=0.1, step=0.01, width=220)
+        self.baseline_window = pn.widgets.FloatInput(name="Legacy sliding baseline (t, 0=off)", value=0.0, step=0.01, width=230)
 
-        self.edge_smooth = pn.widgets.IntInput(name="Edge SG Window (must be odd)", value=11, start=3, end=999, step=2, width=220)
+        self.edge_smooth = pn.widgets.IntInput(name="Legacy edge SG window (0=off)", value=0, start=0, end=999, step=1, width=230)
 
         self.roi_lo = pn.widgets.FloatInput(name="ROI start (t)", value=0.0, step=0.01, width=160)
         self.roi_hi = pn.widgets.FloatInput(name="ROI end (t)", value=1.0, step=0.01, width=160)
@@ -443,9 +462,9 @@ class DiversityController:
             ),
             pn.pane.Markdown("**Upload Pre-Aligned Data (Optional):**", styles={"color":"#555", "margin-top": "10px"}),
             pn.Row(self.aligned_file),
-            pn.Row(self.value_kind),
-            pn.Row(self.prominence, pn.Spacer(width=12), self.prom_mode, pn.Spacer(width=12), self.distance, pn.Spacer(width=12), self.width),
-            pn.Row(self.edge_smooth, pn.Spacer(width=12), self.baseline_window, pn.Spacer(width=12), self.roi_lo, pn.Spacer(width=12), self.roi_hi),
+            pn.Row(self.value_kind, pn.Spacer(width=12), self.area_transform),
+            pn.Row(self.prominence, pn.Spacer(width=12), self.prom_mode, pn.Spacer(width=12), self.roi_lo, pn.Spacer(width=12), self.roi_hi),
+            pn.Row(self.distance, pn.Spacer(width=12), self.width, pn.Spacer(width=12), self.edge_smooth, pn.Spacer(width=12), self.baseline_window),
             pn.Row(self.asinh_toggle, pn.Spacer(width=12), self.show_peak_plots, pn.Spacer(width=12), self.svg_export, pn.Spacer(width=12), self.compute_btn),
             self.status,
             pn.layout.Divider(),
@@ -585,6 +604,7 @@ class DiversityController:
             peaks_all, alpha_all, total_aucs, roi_aucs = build_abundance_matrix(
                 XY,
                 value=value,
+                area_transform=str(self.area_transform.value or "raw"),
                 prominence=prom,
                 prominence_mode=prom_mode,
                 distance=dist,
@@ -907,62 +927,109 @@ class DiversityController:
                         f"R^2 = `{res['R2']:.3f}`, p = `{res['p_value']:.4f}`"
                     )
 
-            # Matplotlib PCoA figure (Helvetica fonts & palette conventions)
-            fig_pcoa = Figure(figsize=(6.2, 4.2), dpi=120)
-            ax1 = fig_pcoa.add_subplot(111)
-            ax1.set_facecolor("white")
+            # Interactive Bokeh PCoA figure
+            from bokeh.plotting import figure
+            from bokeh.models import ColumnDataSource, HoverTool
+
+            backend = "svg" if self.svg_export.value else "canvas"
+            p_pcoa = figure(
+                width=580, height=400,
+                title=f"1D Wasserstein (W{p_ord}) PCoA",
+                x_axis_label=f"PCo1 ({v1:.1f}%)",
+                y_axis_label=f"PCo2 ({v2:.1f}%)",
+                tools="pan,wheel_zoom,box_zoom,reset,save",
+                active_scroll=None,
+                output_backend=backend,
+            )
+            pcoa_renderers = []
             if group_labels is not None:
                 uniq = sorted(set(group_labels))
                 pal = common_plot._palette(len(uniq))
                 for idx_g, g in enumerate(uniq):
                     mask = [i for i, v in enumerate(group_labels) if v == g]
-                    ax1.scatter(
-                        coords[mask, 0], coords[mask, 1],
-                        s=50, alpha=0.85, color=pal[idx_g % len(pal)],
-                        edgecolors="#1e293b", linewidths=0.4, label=str(g)[:15],
+                    src_g = ColumnDataSource(data=dict(
+                        x=coords[mask, 0],
+                        y=coords[mask, 1],
+                        sample=[names[i] for i in mask],
+                        group=[str(g)] * len(mask),
+                    ))
+                    r = p_pcoa.circle(
+                        "x", "y", source=src_g, size=9,
+                        fill_color=pal[idx_g % len(pal)], fill_alpha=0.85,
+                        line_color="#1e293b", line_width=0.6,
+                        legend_label=str(g)[:20],
                     )
-                ax1.legend(frameon=False, prop={"family": "Helvetica", "size": 8.5}, loc="best")
+                    pcoa_renderers.append(r)
+                if p_pcoa.legend:
+                    p_pcoa.legend.click_policy = "hide"
+                    p_pcoa.add_layout(p_pcoa.legend[0], "right")
             else:
-                ax1.scatter(coords[:, 0], coords[:, 1], s=50, alpha=0.85, color="#2563eb", edgecolors="#1e293b", linewidths=0.4)
-            ax1.set_title(f"1D Wasserstein (W{p_ord}) PCoA", fontsize=11, fontweight="bold", fontfamily="Helvetica", color="#333333")
-            ax1.set_xlabel(f"PCo1 ({v1:.1f}%)", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
-            ax1.set_ylabel(f"PCo2 ({v2:.1f}%)", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
-            ax1.grid(False)
-            ax1.tick_params(labelsize=9, colors="#333333")
-            for tlbl in ax1.get_xticklabels() + ax1.get_yticklabels():
-                tlbl.set_fontfamily("Helvetica")
-            for spine in ax1.spines.values():
-                spine.set_color("#cccccc")
-                spine.set_linewidth(0.8)
-            self.beta_pcoa_pane.object = fig_pcoa
+                src_all = ColumnDataSource(data=dict(
+                    x=coords[:, 0], y=coords[:, 1], sample=names, group=["All"] * len(names),
+                ))
+                r = p_pcoa.circle(
+                    "x", "y", source=src_all, size=9,
+                    fill_color="#2563eb", fill_alpha=0.85,
+                    line_color="#1e293b", line_width=0.6,
+                )
+                pcoa_renderers.append(r)
 
-            # Matplotlib Wasserstein Barycenters figure (30% thinner lines + Helvetica)
-            fig_bary = Figure(figsize=(6.2, 4.2), dpi=120)
-            ax2 = fig_bary.add_subplot(111)
-            ax2.set_facecolor("white")
+            p_pcoa.add_tools(HoverTool(
+                renderers=pcoa_renderers,
+                tooltips=[("Sample", "@sample"), ("Group", "@group"), ("PCo1", "@x{0.000}"), ("PCo2", "@y{0.000}")],
+            ))
+            p_pcoa.xgrid.grid_line_color = None
+            p_pcoa.ygrid.grid_line_color = None
+            self.beta_pcoa_pane.object = p_pcoa
+
+            # Interactive Bokeh Wasserstein Barycenters figure
+            p_bary = figure(
+                width=580, height=400,
+                title="Wasserstein Barycenters (Group Averages)",
+                x_axis_label="Pseudotime",
+                y_axis_label="Intensity",
+                tools="pan,wheel_zoom,box_zoom,reset,save",
+                active_scroll=None,
+                output_backend=backend,
+            )
+            bary_renderers = []
             if group_labels is not None:
                 uniq = [g for g in sorted(set(group_labels)) if g != "NA"]
                 pal = common_plot._palette(max(1, len(uniq)))
                 for idx_g, g in enumerate(uniq):
                     mask = [i for i, v in enumerate(group_labels) if v == g]
                     bary = cet.wasserstein_barycenter_1d(grid, X[mask])
-                    ax2.plot(grid, bary, linewidth=1.4, color=pal[idx_g % len(pal)], alpha=0.9, label=f"{g} (n={len(mask)})")
-                ax2.legend(frameon=False, prop={"family": "Helvetica", "size": 8.5}, loc="best")
+                    src_b = ColumnDataSource(data=dict(
+                        x=grid, y=bary, group=[f"{g} (n={len(mask)})"] * len(grid),
+                    ))
+                    rb = p_bary.line(
+                        "x", "y", source=src_b,
+                        line_width=2.0, line_color=pal[idx_g % len(pal)], line_alpha=0.9,
+                        legend_label=f"{g} (n={len(mask)})",
+                    )
+                    bary_renderers.append(rb)
             else:
                 bary_all = cet.wasserstein_barycenter_1d(grid, X)
-                ax2.plot(grid, bary_all, linewidth=1.4, color="#1e293b", label=f"All samples (n={len(names)})")
-                ax2.legend(frameon=False, prop={"family": "Helvetica", "size": 8.5}, loc="best")
-            ax2.set_title("Wasserstein Barycenters (Group Averages)", fontsize=11, fontweight="bold", fontfamily="Helvetica", color="#333333")
-            ax2.set_xlabel("pseudotime", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
-            ax2.set_ylabel("intensity", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
-            ax2.grid(False)
-            ax2.tick_params(labelsize=9, colors="#333333")
-            for tlbl in ax2.get_xticklabels() + ax2.get_yticklabels():
-                tlbl.set_fontfamily("Helvetica")
-            for spine in ax2.spines.values():
-                spine.set_color("#cccccc")
-                spine.set_linewidth(0.8)
-            self.beta_bary_pane.object = fig_bary
+                src_b = ColumnDataSource(data=dict(
+                    x=grid, y=bary_all, group=[f"All samples (n={len(names)})"] * len(grid),
+                ))
+                rb = p_bary.line(
+                    "x", "y", source=src_b,
+                    line_width=2.0, line_color="#1e293b", line_alpha=0.9,
+                    legend_label=f"All samples (n={len(names)})",
+                )
+                bary_renderers.append(rb)
+
+            p_bary.add_tools(HoverTool(
+                renderers=bary_renderers,
+                tooltips=[("Group", "@group"), ("Pseudotime", "@x{0.000}"), ("Intensity", "@y{0.000}")],
+            ))
+            if p_bary.legend:
+                p_bary.legend.click_policy = "hide"
+                p_bary.add_layout(p_bary.legend[0], "right")
+            p_bary.xgrid.grid_line_color = None
+            p_bary.ygrid.grid_line_color = None
+            self.beta_bary_pane.object = p_bary
 
             self.beta_status.object = ok(f"Computed {len(names)}x{len(names)} W{p_ord} distance matrix & barycenters.{perm_summary}")
         except Exception as e:
