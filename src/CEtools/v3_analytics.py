@@ -338,7 +338,7 @@ def auto_cow_align(
     n_segments: int = 20,
     max_slack: int = 2,
     use_mobility: bool = True,
-    exclude_early_min: float = 2.0,
+    exclude_early_min: float = 4.0,
     grid_size: int = 600,
 ) -> Tuple[pd.DataFrame, Dict[str, float]]:
     """

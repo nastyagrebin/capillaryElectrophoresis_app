@@ -159,11 +159,13 @@ manual_rename_card = pn.Card(
 
 rename_pattern_input = pn.widgets.TextInput(
     name="Filename Pattern (same syntax as Metadata Extractor)",
-    placeholder="e.g. [*]_[sample]_[*]-[YYYY]-[MM]-[DD].cdf",
+    value="[sample]_[*]",
+    placeholder="e.g. [sample]_[*] or [*]_[sample]_[*]-[YYYY]-[MM]-[DD].cdf",
     sizing_mode="stretch_width",
 )
 rename_template_input = pn.widgets.TextInput(
     name="New Name Template (leave blank to join captured variables)",
+    value="[sample]",
     placeholder="e.g. [sample] or [batch]_[sample]",
     sizing_mode="stretch_width",
 )
@@ -301,6 +303,7 @@ plot_pane = TitledPlotPane(sizing_mode="stretch_width")
 state.plot_pane = plot_pane
 offset_slider = pn.widgets.FloatSlider(name="Vertical offset", start=0.0, end=10.0, step=0.5, value=0.0, sizing_mode="stretch_width")
 upload_svg_export = pn.widgets.Checkbox(name="Enable SVG Export Mode", value=False)
+upload_force_bokeh = pn.widgets.Checkbox(name="Force Bokeh plot (>10 samples)", value=False)
 sort_by_order_btn = pn.widgets.Checkbox(name="Sort by Order of Run", value=False)
 state.offset_slider = offset_slider
 state.prefer_minutes = prefer_minutes
@@ -308,7 +311,7 @@ state.asinh_toggle = asinh_toggle
 state.sort_by_order_btn = sort_by_order_btn
 
 downloads_group = pn.Column(pn.pane.Markdown("### Downloads"), pn.Row(zip_name, zip_download), pn.Row(merge_name, merge_download), merge_status, visible=False, sizing_mode="stretch_width")
-preview_group = pn.Column(pn.pane.Markdown("### Chromatograph(s) preview"), pn.Row(offset_slider, asinh_toggle, upload_svg_export, sort_by_order_btn), plot_pane, visible=False, sizing_mode="stretch_width")
+preview_group = pn.Column(pn.pane.Markdown("### Chromatograph(s) preview"), pn.Row(offset_slider, asinh_toggle, upload_svg_export, upload_force_bokeh, sort_by_order_btn), plot_pane, visible=False, sizing_mode="stretch_width")
 
 import importlib.metadata
 try:
@@ -405,7 +408,7 @@ def _render_plot(*_):
         except Exception:
             pass
             
-    fig = make_preview_plot(samples, minutes=prefer_minutes.value, offset=offset_slider.value, asinh=asinh_toggle.value, title="Chromatograph(s) preview")
+    fig = make_preview_plot(samples, minutes=prefer_minutes.value, offset=offset_slider.value, asinh=asinh_toggle.value, title="Chromatograph(s) preview", force_bokeh=upload_force_bokeh.value)
     if hasattr(fig, "output_backend"):
         fig.output_backend = "svg" if upload_svg_export.value else "canvas"
     plot_pane.object = fig
@@ -416,6 +419,7 @@ offset_slider.param.watch(_render_plot, "value")
 prefer_minutes.param.watch(_render_plot, "value")
 asinh_toggle.param.watch(_render_plot, "value")
 upload_svg_export.param.watch(_render_plot, "value")
+upload_force_bokeh.param.watch(_render_plot, "value")
 sort_by_order_btn.param.watch(_render_plot, "value")
 
 def _on_convert_click(event):
@@ -666,12 +670,14 @@ control_manual_rename_card = pn.Card(
 
 control_rename_pattern_input = pn.widgets.TextInput(
     name="Control Filename Pattern (same syntax as Metadata Extractor)",
-    placeholder="e.g. [*]_[control]_[*]-[YYYY]-[MM]-[DD].cdf",
+    value="[sample]_[*]",
+    placeholder="e.g. [sample]_[*] or [*]_[control]_[*]-[YYYY]-[MM]-[DD].cdf",
     sizing_mode="stretch_width",
 )
 control_rename_template_input = pn.widgets.TextInput(
     name="New Name Template (leave blank to join captured variables)",
-    placeholder="e.g. [control] or [control]_[YYYY][MM][DD]",
+    value="[sample]",
+    placeholder="e.g. [sample] or [control]_[YYYY][MM][DD]",
     sizing_mode="stretch_width",
 )
 control_rename_apply_btn = pn.widgets.Button(name="Apply Pattern Rename", button_type="primary")
@@ -753,6 +759,7 @@ control_plot_pane = TitledPlotPane(sizing_mode="stretch_width")
 state.control_plot_pane = control_plot_pane
 control_offset_slider = pn.widgets.FloatSlider(name="Vertical offset", start=0.0, end=10.0, step=0.5, value=0.0, sizing_mode="stretch_width")
 control_svg_export = pn.widgets.Checkbox(name="Enable SVG Export Mode", value=False)
+control_force_bokeh = pn.widgets.Checkbox(name="Force Bokeh plot (>10 samples)", value=False)
 control_sort_by_order_btn = pn.widgets.Checkbox(name="Sort by Order of Run", value=False)
 state.control_offset_slider = control_offset_slider
 state.control_prefer_minutes = control_prefer_minutes
@@ -760,7 +767,7 @@ state.control_asinh_toggle = control_asinh_toggle
 state.control_sort_by_order_btn = control_sort_by_order_btn
 
 control_downloads_group = pn.Column(pn.pane.Markdown("### Downloads"), pn.Row(control_zip_name, control_zip_download), pn.Row(control_merge_name, control_merge_download), control_merge_status, visible=False, sizing_mode="stretch_width")
-control_preview_group = pn.Column(pn.pane.Markdown("### Control Chromatograph(s) preview"), pn.Row(control_offset_slider, control_asinh_toggle, control_svg_export, control_sort_by_order_btn), control_plot_pane, visible=False, sizing_mode="stretch_width")
+control_preview_group = pn.Column(pn.pane.Markdown("### Control Chromatograph(s) preview"), pn.Row(control_offset_slider, control_asinh_toggle, control_svg_export, control_force_bokeh, control_sort_by_order_btn), control_plot_pane, visible=False, sizing_mode="stretch_width")
 
 def _on_control_upload_change(event):
     files = []
@@ -818,7 +825,7 @@ def _render_control_plot(*_):
         except Exception:
             pass
             
-    fig = make_preview_plot(samples, minutes=control_prefer_minutes.value, offset=control_offset_slider.value, asinh=control_asinh_toggle.value, title="Control Chromatograph(s) preview")
+    fig = make_preview_plot(samples, minutes=control_prefer_minutes.value, offset=control_offset_slider.value, asinh=control_asinh_toggle.value, title="Control Chromatograph(s) preview", force_bokeh=control_force_bokeh.value)
     if hasattr(fig, "output_backend"):
         fig.output_backend = "svg" if control_svg_export.value else "canvas"
     control_plot_pane.object = fig
@@ -833,6 +840,7 @@ control_offset_slider.param.watch(_render_control_plot, "value")
 control_prefer_minutes.param.watch(_render_control_plot, "value")
 control_asinh_toggle.param.watch(_render_control_plot, "value")
 control_svg_export.param.watch(_render_control_plot, "value")
+control_force_bokeh.param.watch(_render_control_plot, "value")
 control_sort_by_order_btn.param.watch(_render_control_plot, "value")
 
 def _on_control_convert_click(event):

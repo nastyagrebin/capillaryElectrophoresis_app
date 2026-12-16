@@ -1,9 +1,14 @@
 # app/common_plot.py
 from __future__ import annotations
+import io
 import math
 from typing import Dict, List, Tuple
 import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.rcParams["font.family"] = "sans-serif"
+matplotlib.rcParams["font.sans-serif"] = ["Helvetica", "Arial", "DejaVu Sans"]
+matplotlib.rcParams["svg.fonttype"] = "none"
 import bokeh.plotting
 from bokeh.palettes import Category10, Turbo256
 import panel as pn
@@ -21,8 +26,25 @@ class TitledPlotPane(pn.viewable.Viewer):
         self.title_input = pn.widgets.TextInput(name="Plot Title", value=default_title, sizing_mode="stretch_width")
         self.bokeh_pane = pn.pane.Bokeh(object=None)
         self.mpl_pane = pn.pane.Matplotlib(object=None, tight=True, dpi=115, sizing_mode="stretch_width")
-        self._layout = pn.Column(self.title_input, self.bokeh_pane, sizing_mode=self.sizing_mode)
+        self.mpl_export_fmt = pn.widgets.RadioButtonGroup(
+            name="Format", options=["png", "svg"], value="png", button_type="default", width=110, align="end"
+        )
+        self.mpl_download_btn = pn.widgets.FileDownload(
+            label="Download Plot",
+            filename=f"{default_title.replace(' ', '_')}.png",
+            button_type="primary",
+            embed=False,
+            auto=False,
+            callback=self._mpl_download_bytes,
+            align="end",
+            width=135,
+        )
+        self._mpl_export_row = pn.Row(self.mpl_export_fmt, self.mpl_download_btn, visible=False, align="end")
+        self._header_row = pn.Row(self.title_input, self._mpl_export_row, sizing_mode="stretch_width")
+        self._plot_holder = pn.Column(sizing_mode=self.sizing_mode)
+        self._layout = pn.Column(self._header_row, self._plot_holder, sizing_mode=self.sizing_mode)
         self.title_input.param.watch(self._update_title, "value")
+        self.mpl_export_fmt.param.watch(self._sync_mpl_filename, "value")
         if self.object is not None:
             self._update_object()
 
@@ -42,12 +64,41 @@ class TitledPlotPane(pn.viewable.Viewer):
         except Exception:
             return False
 
+    def _sync_mpl_filename(self, *_):
+        fmt = str(self.mpl_export_fmt.value or "png").lower()
+        t_str = (self.title_input.value or "plot").strip()
+        clean = "".join(c if (c.isalnum() or c in "-_") else "_" for c in t_str)
+        prefix = getattr(self, "_export_prefix", "")
+        fname = f"{prefix}_{clean}.{fmt}" if (prefix and not clean.startswith(prefix + "_")) else f"{clean}.{fmt}"
+        self.mpl_download_btn.filename = fname
+
+    def _mpl_download_bytes(self):
+        if not self._is_mpl_figure(self.object):
+            return io.BytesIO(b"")
+        fmt = str(self.mpl_export_fmt.value or "png").lower()
+        bio = io.BytesIO()
+        if fmt == "svg":
+            self.object.savefig(bio, format="svg", bbox_inches="tight", facecolor="white")
+        else:
+            self.object.savefig(bio, format="png", dpi=300, bbox_inches="tight", facecolor="white")
+        bio.seek(0)
+        return bio
+
     @param.depends("object", watch=True)
     def _update_object(self):
+        if self.object is None:
+            self._mpl_export_row.visible = False
+            self._plot_holder.objects = []
+            self.bokeh_pane = pn.pane.Bokeh(object=None)
+            self.mpl_pane = pn.pane.Matplotlib(object=None, tight=True, dpi=115, sizing_mode="stretch_width")
+            return
+
         if self._is_mpl_figure(self.object):
-            self.bokeh_pane.object = None
-            self.mpl_pane.object = self.object
-            self._layout.objects = [self.title_input, self.mpl_pane]
+            # Create a fresh Matplotlib pane inside _plot_holder without mutating any detached Bokeh pane
+            # (prevents Bokeh 3.1 DeserializationError on stale model references)
+            self.mpl_pane = pn.pane.Matplotlib(object=self.object, tight=True, dpi=115, sizing_mode="stretch_width")
+            self._mpl_export_row.visible = True
+            self._plot_holder.objects = [self.mpl_pane]
             if self.object.axes:
                 cur_t = self.object.axes[0].get_title()
                 if cur_t and not getattr(self, "_user_edited", False):
@@ -57,21 +108,21 @@ class TitledPlotPane(pn.viewable.Viewer):
                     finally:
                         self._updating_from_object = False
             self._update_title()
+            self._sync_mpl_filename()
             return
 
-        self.mpl_pane.object = None
-        self.bokeh_pane.object = self.object
-        self._layout.objects = [self.title_input, self.bokeh_pane]
-        if self.object is not None:
-            title = getattr(self.object, "title", None)
-            if title and hasattr(title, "text"):
-                if not getattr(self, "_user_edited", False):
-                    self._updating_from_object = True
-                    try:
-                        self.title_input.value = title.text
-                    finally:
-                        self._updating_from_object = False
-            self._update_title()
+        self._mpl_export_row.visible = False
+        self.bokeh_pane = pn.pane.Bokeh(object=self.object, sizing_mode=self.sizing_mode)
+        self._plot_holder.objects = [self.bokeh_pane]
+        title = getattr(self.object, "title", None)
+        if title and hasattr(title, "text"):
+            if not getattr(self, "_user_edited", False):
+                self._updating_from_object = True
+                try:
+                    self.title_input.value = title.text
+                finally:
+                    self._updating_from_object = False
+        self._update_title()
 
     def _update_title(self, event=None):
         if event is not None and not getattr(self, "_updating_from_object", False):
@@ -80,9 +131,10 @@ class TitledPlotPane(pn.viewable.Viewer):
             if self.object.axes:
                 self.object.axes[0].set_title(
                     self.title_input.value,
-                    fontsize=11, fontweight="bold", fontfamily="sans-serif", color="#333333"
+                    fontsize=11, fontweight="bold", fontfamily="Helvetica", color="#333333"
                 )
                 self.mpl_pane.param.trigger("object")
+            self._sync_mpl_filename()
             return
         fig = self.bokeh_pane.object
         if fig and getattr(fig, "title", None) and hasattr(fig.title, "text"):
@@ -102,6 +154,9 @@ def apply_export_prefix_to_pane(pane_obj, prefix: str, old_prefix: str = ""):
             apply_export_prefix_to_pane(child, prefix, old_prefix)
     
     if isinstance(pane_obj, TitledPlotPane):
+        pane_obj._export_prefix = prefix
+        if hasattr(pane_obj, "_sync_mpl_filename"):
+            pane_obj._sync_mpl_filename()
         fig = getattr(pane_obj.bokeh_pane, "object", None)
         if fig and hasattr(fig, "tools"):
             for t in fig.tools:
@@ -115,7 +170,7 @@ def apply_export_prefix_to_pane(pane_obj, prefix: str, old_prefix: str = ""):
         if not hasattr(pane_obj, "_base_filename"):
             pane_obj._base_filename = pane_obj.filename or "export"
         pane_obj.filename = f"{prefix}_{pane_obj._base_filename}"
-    elif isinstance(pane_obj, pn.widgets.TextInput) and any(x in (pane_obj.name or "").lower() for x in ["filename", "csv", "zip"]):
+    elif isinstance(pane_obj, pn.widgets.TextInput) and "pattern" not in (pane_obj.name or "").lower() and any(x in (pane_obj.name or "").lower() for x in ["filename", "csv", "zip"]):
         val = pane_obj.value
         if old_prefix and val.startswith(f"{old_prefix}_"):
             pane_obj.value = f"{prefix}_{val[len(old_prefix)+1:]}"
@@ -290,22 +345,25 @@ def plot_multi_mpl(
     ax = fig.add_subplot(111)
     ax.set_facecolor("white")
 
+    lw = float(line_width) * 0.7  # 30% thinner lines for crisp overlapping traces
     for i, (sample, df) in enumerate(samples_to_df.items()):
         t, y = _extract_t_y(df)
         if asinh:
             y = np.arcsinh(y)
         y = y - i * offset
         lbl = str(sample)[:12] if show_legend else None
-        ax.plot(t, y, color=colors[i % len(colors)], linewidth=line_width, alpha=0.85, label=lbl)
+        ax.plot(t, y, color=colors[i % len(colors)], linewidth=lw, alpha=0.85, label=lbl)
 
     if x_range is not None:
         ax.set_xlim(x_range[0], x_range[1])
 
-    ax.set_title(title, fontsize=11, fontweight="bold", fontfamily="sans-serif", color="#333333")
-    ax.set_xlabel(xlab, fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
-    ax.set_ylabel(ylab, fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+    ax.set_title(title, fontsize=11, fontweight="bold", fontfamily="Helvetica", color="#333333")
+    ax.set_xlabel(xlab, fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
+    ax.set_ylabel(ylab, fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
     ax.grid(False)
     ax.tick_params(labelsize=9, colors="#333333")
+    for lbl in ax.get_xticklabels() + ax.get_yticklabels():
+        lbl.set_fontfamily("Helvetica")
     for spine in ax.spines.values():
         spine.set_color("#cccccc")
         spine.set_linewidth(0.8)
@@ -316,13 +374,13 @@ def plot_multi_mpl(
             bbox_to_anchor=(0.5, -0.14),
             ncol=ncols,
             frameon=False,
-            fontsize=8,
+            prop={"family": "Helvetica", "size": 8},
         )
     elif n_samples > 36:
         ax.text(
             0.99, 0.98, f"Showing {n_samples} traces (legend omitted for clarity)",
             transform=ax.transAxes, ha="right", va="top",
-            fontsize=8.5, color="#64748b", style="italic",
+            fontsize=8.5, fontfamily="Helvetica", color="#64748b", style="italic",
         )
     return fig
 

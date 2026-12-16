@@ -70,7 +70,7 @@ class AlignmentController:
         self.reference_sample = pn.widgets.Select(name="Reference Sample (optional for COW)", options=[], disabled=False)
         self.use_mobility_chk = pn.widgets.Checkbox(name="Align in Mobility Space (1/t_m)", value=True)
         self.jacobian_preserve_chk = pn.widgets.Checkbox(name="Preserve Peak Area under Warp (Jacobian |dt/dtau|)", value=True)
-        self.exclude_early_min = pn.widgets.FloatInput(name="Exclude early run (min)", value=2.0, start=0.0, step=0.5, width=165)
+        self.exclude_early_min = pn.widgets.FloatInput(name="Exclude early run (min)", value=4.0, start=0.0, step=0.5, width=165)
         self.cow_segments = pn.widgets.IntInput(name="COW Segments", value=20, start=5, end=60, width=130, visible=True)
         self.cow_slack = pn.widgets.IntInput(name="COW Max Slack", value=2, start=1, end=20, width=130, visible=True)
         self.cow_exploratory_chk = pn.widgets.Checkbox(name="Exploratory COW (test on 10 random samples first)", value=True)

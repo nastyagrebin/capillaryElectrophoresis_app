@@ -424,8 +424,8 @@ class DiversityController:
         self.beta_run_btn = pn.widgets.Button(name="Compute 1D Wasserstein Beta Diversity", button_type="success", disabled=True)
         self.beta_run_btn.on_click(self._on_compute_beta)
         self.beta_status = pn.pane.Markdown("", sizing_mode="stretch_width")
-        self.beta_pcoa_pane = pn.pane.Matplotlib(None, tight=True, dpi=120, sizing_mode="stretch_width")
-        self.beta_bary_pane = pn.pane.Matplotlib(None, tight=True, dpi=120, sizing_mode="stretch_width")
+        self.beta_pcoa_pane = TitledPlotPane(default_title="1D Wasserstein PCoA", sizing_mode="stretch_width")
+        self.beta_bary_pane = TitledPlotPane(default_title="Wasserstein Barycenters", sizing_mode="stretch_width")
         self.beta_dist_df: Optional[pd.DataFrame] = None
         self.beta_csv_download = pn.widgets.FileDownload(
             label="Download Wasserstein Distance Matrix CSV", filename="wasserstein_beta_diversity.csv",
@@ -659,7 +659,7 @@ class DiversityController:
                     fig = Figure(figsize=(10.5, 2.3), dpi=110)
                     ax = fig.add_subplot(111)
                     ax.set_facecolor("white")
-                    ax.plot(x, y_plot, color="black", linewidth=1.4)
+                    ax.plot(x, y_plot, color="black", linewidth=1.0)
 
                     n_peaks = len(peaks)
                     palette = _get_palette(n_peaks) if n_peaks > 0 else []
@@ -668,23 +668,43 @@ class DiversityController:
                         if lb >= rb:
                             continue
                         color = palette[pk_idx]
-                        ax.plot([x[lb], x[rb]], [0.0, 0.0], color=color, linewidth=2.2)
-                        ax.scatter([pk.x], [0.0], color=color, s=22, zorder=4)
+                        ax.plot([x[lb], x[rb]], [0.0, 0.0], color=color, linewidth=1.5)
+                        ax.scatter([pk.x], [0.0], color=color, s=18, zorder=4)
 
                     ax.set_xlim(0.0, 1.0)
-                    ax.set_xlabel("pseudotime", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+                    ax.set_xlabel("pseudotime", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
                     ax.set_ylabel(
                         f"{name} (asinh)" if use_asinh else f"{name} (raw)",
-                        fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333",
+                        fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333",
                     )
                     ax.grid(False)
                     ax.tick_params(labelsize=9, colors="#333333")
+                    for tlbl in ax.get_xticklabels() + ax.get_yticklabels():
+                        tlbl.set_fontfamily("Helvetica")
                     for spine in ax.spines.values():
                         spine.set_color("#cccccc")
                         spine.set_linewidth(0.8)
 
-                    s_cap = pn.widgets.TextInput(placeholder="Optional caption...", value="", width=250)
-                    s_btn = pn.widgets.Button(name="Send to HTML", button_type="primary", width=120)
+                    s_cap = pn.widgets.TextInput(placeholder="Optional caption...", value="", width=220)
+                    s_btn = pn.widgets.Button(name="Send to HTML", button_type="primary", width=115)
+                    s_fmt = pn.widgets.RadioButtonGroup(options=["png", "svg"], value="svg" if self.svg_export.value else "png", width=95)
+                    def _make_dl(m_fig=fig, fmt_w=s_fmt):
+                        def _cb():
+                            bio = io.BytesIO()
+                            f = str(fmt_w.value or "png").lower()
+                            if f == "svg":
+                                m_fig.savefig(bio, format="svg", bbox_inches="tight", facecolor="white")
+                            else:
+                                m_fig.savefig(bio, format="png", dpi=300, bbox_inches="tight", facecolor="white")
+                            bio.seek(0)
+                            return bio
+                        return _cb
+                    s_dl = pn.widgets.FileDownload(
+                        label="Download",
+                        filename=f"{name}_peaks.{'svg' if self.svg_export.value else 'png'}",
+                        button_type="default", embed=False, auto=False, callback=_make_dl(), width=105,
+                    )
+                    s_fmt.param.watch(lambda e, dl=s_dl, sn=name: setattr(dl, "filename", f"{sn}_peaks.{e.new}"), "value")
                     s_st = pn.pane.Markdown("", margin=(5, 0, 0, 10))
                     def _make_handler(s_name=name, s_c=s_cap, s_s=s_st):
                         def _h(_=None):
@@ -697,6 +717,8 @@ class DiversityController:
                         pn.pane.Markdown(f"**Sample:** `{name}`", margin=(5, 10, 0, 0)),
                         s_cap,
                         s_btn,
+                        s_fmt,
+                        s_dl,
                         s_st,
                         sizing_mode="stretch_width",
                     )
@@ -885,7 +907,7 @@ class DiversityController:
                         f"R^2 = `{res['R2']:.3f}`, p = `{res['p_value']:.4f}`"
                     )
 
-            # Matplotlib PCoA figure (matching Bokeh font & palette conventions)
+            # Matplotlib PCoA figure (Helvetica fonts & palette conventions)
             fig_pcoa = Figure(figsize=(6.2, 4.2), dpi=120)
             ax1 = fig_pcoa.add_subplot(111)
             ax1.set_facecolor("white")
@@ -896,23 +918,25 @@ class DiversityController:
                     mask = [i for i, v in enumerate(group_labels) if v == g]
                     ax1.scatter(
                         coords[mask, 0], coords[mask, 1],
-                        s=55, alpha=0.85, color=pal[idx_g % len(pal)],
-                        edgecolors="#1e293b", linewidths=0.5, label=str(g)[:15],
+                        s=50, alpha=0.85, color=pal[idx_g % len(pal)],
+                        edgecolors="#1e293b", linewidths=0.4, label=str(g)[:15],
                     )
-                ax1.legend(frameon=False, fontsize=8.5, loc="best")
+                ax1.legend(frameon=False, prop={"family": "Helvetica", "size": 8.5}, loc="best")
             else:
-                ax1.scatter(coords[:, 0], coords[:, 1], s=55, alpha=0.85, color="#2563eb", edgecolors="#1e293b", linewidths=0.5)
-            ax1.set_title(f"1D Wasserstein (W{p_ord}) PCoA", fontsize=11, fontweight="bold", fontfamily="sans-serif", color="#333333")
-            ax1.set_xlabel(f"PCo1 ({v1:.1f}%)", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
-            ax1.set_ylabel(f"PCo2 ({v2:.1f}%)", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+                ax1.scatter(coords[:, 0], coords[:, 1], s=50, alpha=0.85, color="#2563eb", edgecolors="#1e293b", linewidths=0.4)
+            ax1.set_title(f"1D Wasserstein (W{p_ord}) PCoA", fontsize=11, fontweight="bold", fontfamily="Helvetica", color="#333333")
+            ax1.set_xlabel(f"PCo1 ({v1:.1f}%)", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
+            ax1.set_ylabel(f"PCo2 ({v2:.1f}%)", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
             ax1.grid(False)
             ax1.tick_params(labelsize=9, colors="#333333")
+            for tlbl in ax1.get_xticklabels() + ax1.get_yticklabels():
+                tlbl.set_fontfamily("Helvetica")
             for spine in ax1.spines.values():
                 spine.set_color("#cccccc")
                 spine.set_linewidth(0.8)
             self.beta_pcoa_pane.object = fig_pcoa
 
-            # Matplotlib Wasserstein Barycenters figure
+            # Matplotlib Wasserstein Barycenters figure (30% thinner lines + Helvetica)
             fig_bary = Figure(figsize=(6.2, 4.2), dpi=120)
             ax2 = fig_bary.add_subplot(111)
             ax2.set_facecolor("white")
@@ -922,17 +946,19 @@ class DiversityController:
                 for idx_g, g in enumerate(uniq):
                     mask = [i for i, v in enumerate(group_labels) if v == g]
                     bary = cet.wasserstein_barycenter_1d(grid, X[mask])
-                    ax2.plot(grid, bary, linewidth=2.0, color=pal[idx_g % len(pal)], alpha=0.9, label=f"{g} (n={len(mask)})")
-                ax2.legend(frameon=False, fontsize=8.5, loc="best")
+                    ax2.plot(grid, bary, linewidth=1.4, color=pal[idx_g % len(pal)], alpha=0.9, label=f"{g} (n={len(mask)})")
+                ax2.legend(frameon=False, prop={"family": "Helvetica", "size": 8.5}, loc="best")
             else:
                 bary_all = cet.wasserstein_barycenter_1d(grid, X)
-                ax2.plot(grid, bary_all, linewidth=2.0, color="#1e293b", label=f"All samples (n={len(names)})")
-                ax2.legend(frameon=False, fontsize=8.5, loc="best")
-            ax2.set_title("Wasserstein Barycenters (Group Averages)", fontsize=11, fontweight="bold", fontfamily="sans-serif", color="#333333")
-            ax2.set_xlabel("pseudotime", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
-            ax2.set_ylabel("intensity", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+                ax2.plot(grid, bary_all, linewidth=1.4, color="#1e293b", label=f"All samples (n={len(names)})")
+                ax2.legend(frameon=False, prop={"family": "Helvetica", "size": 8.5}, loc="best")
+            ax2.set_title("Wasserstein Barycenters (Group Averages)", fontsize=11, fontweight="bold", fontfamily="Helvetica", color="#333333")
+            ax2.set_xlabel("pseudotime", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
+            ax2.set_ylabel("intensity", fontsize=10, fontstyle="italic", fontfamily="Helvetica", color="#333333")
             ax2.grid(False)
             ax2.tick_params(labelsize=9, colors="#333333")
+            for tlbl in ax2.get_xticklabels() + ax2.get_yticklabels():
+                tlbl.set_fontfamily("Helvetica")
             for spine in ax2.spines.values():
                 spine.set_color("#cccccc")
                 spine.set_linewidth(0.8)
