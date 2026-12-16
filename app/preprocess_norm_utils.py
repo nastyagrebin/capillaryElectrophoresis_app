@@ -50,7 +50,10 @@ class NormalizationController:
 
     apply_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Normalize by Area", button_type="success", disabled=True))
     apply_height_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Normalize by Height", button_type="warning", disabled=True))
+    apply_pqn_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Normalize by PQN", button_type="primary", disabled=True))
+    apply_total_area_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Normalize by Total Area (L1)", button_type="primary", disabled=True))
     skip_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Skip normalization (use input data)", button_type="danger", disabled=True))
+    ce_velocity_chk: pn.widgets.Checkbox = field(default_factory=lambda: pn.widgets.Checkbox(name="Apply CE velocity area correction (I / t_m)", value=False))
 
     export_name: pn.widgets.TextInput = field(default_factory=lambda: pn.widgets.TextInput(name="Normalized CSV filename", value="normalized.csv"))
     export_btn: pn.widgets.FileDownload = field(default_factory=lambda: pn.widgets.FileDownload(label="Export normalized CSV", filename="normalized.csv", button_type="primary", embed=False, auto=False, callback=lambda: None, disabled=True))
@@ -79,6 +82,8 @@ class NormalizationController:
         # Wire actions
         self.apply_btn.on_click(lambda _: self._normalize(method="area"))
         self.apply_height_btn.on_click(lambda _: self._normalize(method="height"))
+        self.apply_pqn_btn.on_click(lambda _: self._normalize_global(method="pqn"))
+        self.apply_total_area_btn.on_click(lambda _: self._normalize_global(method="total_area"))
         self.skip_btn.on_click(self._on_skip)
         self.export_btn.callback = self._export_bytes
         self.preproc_offset.param.watch(self._on_params_changed, "value")
@@ -88,10 +93,16 @@ class NormalizationController:
 
         # Top-level section
         self.section = pn.Column(
-            pn.pane.Markdown("### Normalization (select peak region with Box Select)"),
-            pn.Row(self.preproc_offset, self.asinh_toggle),
+            pn.pane.Markdown("### Normalization (Internal Standard Peak, PQN, or Total Area)"),
+            pn.Row(self.preproc_offset, self.asinh_toggle, self.ce_velocity_chk),
             self.before_pane,
-            pn.Row(self.apply_btn, pn.Spacer(width=8), self.apply_height_btn, pn.Spacer(width=8), self.skip_btn),
+            pn.Row(
+                self.apply_btn, pn.Spacer(width=6),
+                self.apply_height_btn, pn.Spacer(width=6),
+                self.apply_pqn_btn, pn.Spacer(width=6),
+                self.apply_total_area_btn, pn.Spacer(width=6),
+                self.skip_btn,
+            ),
             pn.layout.Divider(),
             pn.pane.Markdown("**Preview of normalized curves (after Apply):**"),
             pn.Row(self.post_offset, self.post_asinh),
@@ -288,10 +299,42 @@ class NormalizationController:
         # Enable buttons with data present
         self.apply_btn.disabled = False
         self.apply_height_btn.disabled = False
+        self.apply_pqn_btn.disabled = False
+        self.apply_total_area_btn.disabled = False
         self.skip_btn.disabled = False
-        self.status.object = ok("Drag a box on the left figure to preview the AUC that will be used for normalization.")
+        self.status.object = ok("Drag a box on the left figure for internal-standard normalization, or use PQN / Total Area directly.")
 
     # ------------------------ APPLY / SKIP ------------------------
+
+    def _maybe_velocity_correct(self, by_sample: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
+        if not self.ce_velocity_chk.value:
+            return by_sample
+        import CEtools as cet
+        out = {}
+        for nm, df in by_sample.items():
+            t = df["time"].to_numpy(dtype=float)
+            y = df["intensity"].to_numpy(dtype=float)
+            out[nm] = pd.DataFrame({"time": t, "intensity": cet.ce_velocity_correction(t, y)})
+        return out
+
+    def _normalize_global(self, method: str = "pqn"):
+        if not self.current_by_sample:
+            self.status.object = warn("No input data to normalize.")
+            return
+        import CEtools as cet
+        src = self._maybe_velocity_correct(self.current_by_sample)
+        if method == "pqn":
+            out, _ = cet.normalize_pqn(src)
+            label = "Probabilistic Quotient Normalization (PQN)"
+        else:
+            out, _ = cet.normalize_total_area(src)
+            label = "Total Area (L1)"
+        self.normalized_by_sample = out
+        self._update_after_plot()
+        self.export_btn.disabled = False
+        self.export_status.object = ok("Ready to export normalized CSV.")
+        vel_note = " with CE velocity (I/t_m) correction" if self.ce_velocity_chk.value else ""
+        self.status.object = ok(f"Normalization by {label}{vel_note} applied.")
 
     def _normalize(self, method: str = "area"):
         if not self.current_by_sample:
@@ -302,15 +345,16 @@ class NormalizationController:
         xmin = float(self._sel_state.data.get("xmin", [np.nan])[0])
         xmax = float(self._sel_state.data.get("xmax", [np.nan])[0])
         if not np.isfinite(xmin) or not np.isfinite(xmax):
-            self.status.object = warn("Select a region with Box Select before applying normalization.")
+            self.status.object = warn("Select a region with Box Select before applying peak normalization (or use PQN / Total Area).")
             return
         if xmax < xmin:
             xmin, xmax = xmax, xmin
 
+        src_by_sample = self._maybe_velocity_correct(self.current_by_sample)
         out: Dict[str, pd.DataFrame] = {}
         norm_vals: Dict[str, float] = {}
 
-        for name, df in self.current_by_sample.items():
+        for name, df in src_by_sample.items():
             x = df["time"].to_numpy(dtype=float)
             y = df["intensity"].to_numpy(dtype=float)
 
@@ -329,21 +373,17 @@ class NormalizationController:
             if method == "height":
                 norm_val = float(y[best])
             else:
-                from scipy.signal import find_peaks, peak_prominences
-                peaks, _ = find_peaks(y)
-                peaks_in_window = peaks[(peaks >= idx[0]) & (peaks <= idx[-1])]
-
-                if len(peaks_in_window) == 0:
-                    L, R = idx[0], idx[-1]
-                else:
-                    peak_idx = peaks_in_window[np.argmax(y[peaks_in_window])]
-                    _, left_bases, right_bases = peak_prominences(y, [peak_idx])
-                    L = left_bases[0]
-                    R = right_bases[0]
-
-                # Ensure L and R are within the user's selected bounding box
-                while L < best and x[L] < xmin: L += 1
-                while R > best and x[R] > xmax: R -= 1
+                # Match JS preview boundary logic exactly: grow left/right while non-increasing, clamp to [xmin, xmax]
+                eps = 1e-9
+                L, R = best, best
+                while L > 0 and y[L - 1] <= y[L] + eps:
+                    L -= 1
+                while R < len(y) - 1 and y[R + 1] <= y[R] + eps:
+                    R += 1
+                while L < best and x[L] < xmin:
+                    L += 1
+                while R > best and x[R] > xmax:
+                    R -= 1
 
                 if L >= R:
                     norm_vals[name] = np.nan

@@ -15,6 +15,30 @@ from typing import Iterable, Sequence, Union, Optional, Tuple, Callable, List
 import numpy as np
 import pandas as pd
 from .filters import despike_singletons
+from .v3_analytics import (
+    baseline_asls,
+    baseline_arpls,
+    ce_velocity_correction,
+    time_to_mobility_axis,
+    jacobian_area_preserve,
+    normalize_pqn,
+    normalize_total_area,
+    auto_cow_align,
+    traces_to_common_grid,
+    fit_true_nmf_mcr_als,
+    fit_consensus_emg_dictionary,
+    pairwise_wasserstein_1d,
+    wasserstein_barycenter_1d,
+    pcoa_from_distance_matrix,
+    permanova,
+    estimate_noise_sigma,
+    continuous_diversity_metrics,
+    prepare_features_v3,
+    compute_plsda_vip,
+    validated_plsda,
+    fit_clustered_transition_logit,
+    compute_controls_qc_summary,
+)
 
 __all__ = [
     "find_baseline",
@@ -420,8 +444,15 @@ def fit_continuous_basis_loadings_from_dataframes(
         # Prevent numerical overflow from practically zero activations
         max_A = np.max(A, axis=0)
         A[:, max_A < 1e-10] = 0.0
-        
-        h = _try_scipy_nnls(A, y[m]) if use_scipy else None
+
+        # Apply L2 ridge penalty properly even when using scipy.optimize.nnls
+        if float(l2) > 0.0 and use_scipy:
+            K_cur = A.shape[1]
+            A_reg = np.vstack([A, np.sqrt(float(l2)) * np.eye(K_cur)])
+            y_reg = np.concatenate([y[m], np.zeros(K_cur, dtype=float)])
+            h = _try_scipy_nnls(A_reg, y_reg)
+        else:
+            h = _try_scipy_nnls(A, y[m]) if use_scipy else None
         if h is None:
             h = nnls_projected_grad(A, y[m], l2=float(l2))
         H[i, :] = h

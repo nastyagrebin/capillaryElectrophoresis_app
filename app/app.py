@@ -669,6 +669,10 @@ def _render_control_plot(*_):
     control_plot_pane.object = fig
     apply_export_prefix_to_pane(control_plot_pane, global_export_prefix.value, "")
     state.control_last_fig = fig
+    try:
+        _refresh_control_qc()
+    except Exception:
+        pass
 
 control_offset_slider.param.watch(_render_control_plot, "value")
 control_prefer_minutes.param.watch(_render_control_plot, "value")
@@ -883,6 +887,24 @@ control_right_col = pn.Column(
     width=420,
 )
 
+control_qc_table = pn.widgets.Tabulator(pd.DataFrame(), show_index=False, height=200, sizing_mode="stretch_width", visible=False)
+control_qc_status = pn.pane.Markdown("", sizing_mode="stretch_width")
+
+def _refresh_control_qc():
+    if not state.control_converted_by_sample:
+        control_qc_table.visible = False
+        return
+    try:
+        import CEtools as cet
+        qc_df = cet.compute_controls_qc_summary(state.control_converted_by_sample)
+        control_qc_table.value = qc_df
+        control_qc_table.visible = not qc_df.empty
+        if not qc_df.empty:
+            max_drift = float(qc_df["RT Drift (min)"].abs().max())
+            control_qc_status.object = ok(f"Controls QC Drift Summary ({len(qc_df)} controls): max RT drift = `{max_drift:.4f}` min.")
+    except Exception as e:
+        control_qc_status.object = warn(f"Controls QC summary failed: {e}")
+
 upload_tab = pn.Column(
     pn.pane.Markdown("## Experimental Samples"),
     preview_group,
@@ -891,6 +913,9 @@ upload_tab = pn.Column(
     pn.pane.Markdown("## Control Samples"),
     control_preview_group,
     pn.Row(control_left_col, pn.layout.HSpacer(width=16), control_mid_col, pn.layout.HSpacer(width=16), control_right_col, sizing_mode="stretch_width"),
+    pn.pane.Markdown("### Controls QC Drift Tracker (V3)"),
+    control_qc_status,
+    control_qc_table,
     sizing_mode="stretch_width"
 )
 
@@ -1100,6 +1125,8 @@ def _wire_baseline_apply():
         baseline_ctrl.status.object = ok("Baseline-subtracted data applied.")
         state.session_log["Preprocessing: Baseline"] = {
             "Status": "Applied",
+            "Method": baseline_ctrl.baseline_method.value,
+            "Smoothness log10(lambda)": baseline_ctrl.log10_lam.value,
             "Baseline Start": baseline_ctrl.baseline_start.value,
             "Baseline End": baseline_ctrl.baseline_end.value
         }
@@ -1166,6 +1193,8 @@ def _wire_norm_apply_skip():
         except Exception: pass
     norm_ctrl.apply_btn.on_click(_apply)
     norm_ctrl.apply_height_btn.on_click(_apply)
+    norm_ctrl.apply_pqn_btn.on_click(_apply)
+    norm_ctrl.apply_total_area_btn.on_click(_apply)
 
     def _skip(_=None):
         norm_ctrl.status.object = ok("Skipped normalization. Current dataset unchanged.")
@@ -1334,7 +1363,12 @@ def _on_tab_change(event):
         if event.new == 8:
             misc_ctrl.bridge_data(loadings_df=loadings, meta_df=m, div_df=div)
         elif event.new == 9:
-            timeseries_ctrl.bridge_data(loadings_df=loadings, meta_df=m, div_df=div)
+            timeseries_ctrl.bridge_data(
+                loadings_df=loadings, meta_df=m, div_df=div,
+                aligned_P=state.aligned_pseudotimes_df,
+                aligned_Y=state.aligned_norm_df,
+                rows_are_traces=state.rows_are_traces_aligned,
+            )
             
     elif event.new == 10: # Final Report
         report_ctrl.update_preview(state.session_log)

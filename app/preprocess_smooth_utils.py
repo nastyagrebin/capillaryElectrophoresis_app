@@ -65,7 +65,7 @@ class SmoothController:
         )
 
     @staticmethod
-    def _safe_savgol(y: np.ndarray, window: int, poly: int) -> np.ndarray:
+    def _safe_savgol(y: np.ndarray, window: int, poly: int, deriv: int = 0) -> np.ndarray:
         n = y.size
         if n == 0:
             return y.copy()
@@ -79,7 +79,8 @@ class SmoothController:
             w = 3
         if w >= n:
             w = n - 1 if (n - 1) % 2 == 1 else n - 2
-        return savgol_filter(y, window_length=int(w), polyorder=int(poly), mode="interp")
+        d_eff = max(0, min(int(deriv), int(poly)))
+        return savgol_filter(y, window_length=int(w), polyorder=int(poly), deriv=d_eff, mode="interp")
 
     def _on_preview_btn_click(self, _):
         self._calculate_smoothing()
@@ -93,11 +94,11 @@ class SmoothController:
         if not self.input_by_sample:
             self.status.object = warn("No input for smoothing. Apply despiked data first.")
             return
-        W, P = int(self.window.value), int(self.poly.value)
+        W, P, D = int(self.window.value), int(self.poly.value), int(self.deriv_slider.value)
         self.smoothed_by_sample.clear()
         for s, df in self.input_by_sample.items():
             y = df["intensity"].to_numpy(dtype=float)
-            y2 = self._safe_savgol(y, window=W, poly=P)
+            y2 = self._safe_savgol(y, window=W, poly=P, deriv=D)
             self.smoothed_by_sample[s] = pd.DataFrame({"time": df["time"].to_numpy(), "intensity": y2})
 
     def _update_plots(self):

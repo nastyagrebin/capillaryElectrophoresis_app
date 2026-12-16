@@ -64,10 +64,15 @@ class AlignmentController:
         
         # Alignment Mode
         self.align_mode = pn.widgets.RadioButtonGroup(
-            name="Alignment Mode", options=["Manual Targets", "Align to Reference"], value="Manual Targets",
+            name="Alignment Mode", options=["Manual Targets", "Align to Reference", "Auto Elastic (COW)"], value="Manual Targets",
             sizing_mode="stretch_width"
         )
         self.reference_sample = pn.widgets.Select(name="Reference Sample", options=[], disabled=True)
+        self.use_mobility_chk = pn.widgets.Checkbox(name="Align in Mobility Space (1/t_m)", value=True)
+        self.jacobian_preserve_chk = pn.widgets.Checkbox(name="Preserve Peak Area under Warp (Jacobian |dt/dtau|)", value=True)
+        self.cow_segments = pn.widgets.IntInput(name="COW Segments", value=20, start=5, end=60, width=130, visible=False)
+        self.cow_slack = pn.widgets.IntInput(name="COW Max Slack", value=5, start=1, end=20, width=130, visible=False)
+        self.distortion_md = pn.pane.Markdown("", sizing_mode="stretch_width")
         
         self.offset_slider = pn.widgets.FloatSlider(name="Vertical offset (picking)", start=0.0, end=10.0, step=0.5, value=0.0, sizing_mode="stretch_width")
         self.asinh_toggle = pn.widgets.Checkbox(name="Use asinh transform (picking)", value=True)
@@ -147,8 +152,10 @@ class AlignmentController:
             pn.layout.Divider(),
             pn.pane.Markdown("### 3b) Alignment Strategy"),
             self.align_mode,
-            pn.Row(self.targets_input, self.reference_sample),
+            pn.Row(self.use_mobility_chk, self.jacobian_preserve_chk),
+            pn.Row(self.targets_input, self.reference_sample, self.cow_segments, self.cow_slack),
             pn.Row(self.finalize_btn),
+            self.distortion_md,
             pn.layout.Divider(),
             pn.pane.Markdown("### Aligned preview"),
             pn.Row(self.aligned_offset, self.aligned_asinh),
@@ -228,8 +235,10 @@ class AlignmentController:
     def _update_visibility(self, _=None):
         mode = self.align_mode.value
         self.targets_input.visible = (mode == "Manual Targets")
-        self.reference_sample.visible = (mode == "Align to Reference")
+        self.reference_sample.visible = (mode in ["Align to Reference", "Auto Elastic (COW)"])
         self.reference_sample.disabled = (mode == "Manual Targets")
+        self.cow_segments.visible = (mode == "Auto Elastic (COW)")
+        self.cow_slack.visible = (mode == "Auto Elastic (COW)")
 
     # ---------- Figure ----------
     def _build_selection_figure(self):
@@ -498,101 +507,113 @@ class AlignmentController:
             return None
 
     def _on_finalize(self, _=None):
-        if self._N < 2:
-            self.status.object = warn("Start and finish anchor selection first.")
-            return
-
         mode = self.align_mode.value
-        if mode == "Manual Targets":
-            targets = self._parse_targets(self.targets_input.value, self._N)
-            if targets is None:
-                self.status.object = warn(f"Targets must be {self._N} comma-separated, strictly increasing values.")
-                return
-        else:
-            ref = self.reference_sample.value
-            if not ref:
-                self.status.object = warn("Pick a reference sample.")
-                return
-            # the 'targets' are just the times of the anchors in the reference sample
-            # but normalized such that the first is 0 and the last is 1
-            raw_targets = np.array([xy[0] for xy in self._anchors_per_sample[ref]])
-            if len(raw_targets) != self._N or not np.all(np.isfinite(raw_targets)):
-                 self.status.object = warn(f"Reference sample '{ref}' is missing anchors.")
-                 return
-            
-            t_min = raw_targets[0]
-            t_max = raw_targets[-1]
-            if t_max == t_min:
-                self.status.object = warn("Reference anchors have same time value.")
-                return
-            targets = ((raw_targets - t_min) / (t_max - t_min)).tolist()
-
         try:
             import CEtools as cet
         except Exception as e:
             self.status.object = warn(f"Cannot import CEtools: {e}")
             return
 
-        # A) Build pseudotimes per original index (no resampling)
-        t = self._times; assert t is not None
+        t = self._times
+        if t is None or not self._samples:
+            self.status.object = warn("No input data loaded for alignment.")
+            return
+
+        use_mob = bool(self.use_mobility_chk.value)
+        use_jac = bool(self.jacobian_preserve_chk.value)
+        self.distortion_md.object = ""
+
         P = pd.DataFrame(index=self.input_by_sample[self._samples[0]].index)  # pseudotimes_df
-        
-        n_samples = len(self._samples)
-        ncols = 6
-        rows = int(np.ceil(n_samples / ncols)) if n_samples > 0 else 1
-        total_height = 500 + max(0, rows - 1) * 30
-
-        aligned = bokeh.plotting.figure(
-            height=total_height, sizing_mode="stretch_width", title="Aligned chromatograms",
-            x_axis_label="pseudotime", y_axis_label="intensity",
-            x_range=(0.0, 1.0),
-            tools="pan,box_zoom,reset,save,hover",
-        )
-        
-        if aligned.legend:
-            leg = aligned.legend[0]
-            aligned.add_layout(leg, "below")
-            leg.orientation = "horizontal"
-            leg.location = "top_left"
-            leg.click_policy = "hide"
-            leg.label_text_font_size = "9pt"
-            leg.ncols = ncols
-
-        aligned.hover.tooltips = [("pt","$x{0.000}"), ("y","$y{0.000}")]
-
         Y_cols = {}  # will become norm_df columns
+        distortions = {}
 
-        for i, s in enumerate(self._samples):
-            anchors = [xy[0] for xy in self._anchors_per_sample[s]]
-            if len(anchors) != self._N or not np.all(np.isfinite(anchors)):
-                self.status.object = warn(f"Sample {s} is missing anchors for one or more steps.")
+        if mode == "Auto Elastic (COW)":
+            ref_s = self.reference_sample.value if self.reference_sample.value in self._samples else None
+            P_cow, distortions = cet.auto_cow_align(
+                self.input_by_sample,
+                ref_sample=ref_s,
+                n_segments=int(self.cow_segments.value),
+                max_slack=int(self.cow_slack.value),
+                use_mobility=use_mob,
+            )
+            P = P_cow.copy()
+            for s in self._samples:
+                y_clean = self.input_by_sample[s]["intensity"].to_numpy(dtype=float)
+                if use_jac:
+                    y_clean = cet.jacobian_area_preserve(t, y_clean, P[s].to_numpy(dtype=float), normalize_scale=True)
+                Y_cols[s] = y_clean
+        else:
+            if self._N < 2:
+                self.status.object = warn("Start and finish anchor selection first (or switch to Auto Elastic (COW)).")
                 return
-            pseudo = cet.pseudotime_transform(t, anchors, targets=targets, clamp=False)
-            # y = self.input_by_sample[s]["intensity"].to_numpy() + 1.0  # keep consistent with plotting
-            y_clean = self.input_by_sample[s]["intensity"].to_numpy()
-            
-            # Prepare visual version for the 'aligned' plot object (legacy preview)
-            y_viz = y_clean.copy()
-            if self.asinh_toggle.value: y_viz = np.arcsinh(y_viz)
-            y_viz = y_viz - i * self.offset_slider.value
-            color = self._colors[i % len(self._colors)]
-            aligned.line(x=pseudo, y=y_viz, color=color, line_width=2, alpha=0.9, legend_label=str(s)[:12])
-            P[s] = pseudo
-            Y_cols[s] = y_clean
+
+            if mode == "Manual Targets":
+                targets = self._parse_targets(self.targets_input.value, self._N)
+                if targets is None:
+                    self.status.object = warn(f"Targets must be {self._N} comma-separated, strictly increasing values.")
+                    return
+            else:
+                ref = self.reference_sample.value
+                if not ref:
+                    self.status.object = warn("Pick a reference sample.")
+                    return
+                raw_targets = np.array([xy[0] for xy in self._anchors_per_sample[ref]], dtype=float)
+                if len(raw_targets) != self._N or not np.all(np.isfinite(raw_targets)):
+                    self.status.object = warn(f"Reference sample '{ref}' is missing anchors.")
+                    return
+                if use_mob:
+                    t_min_g = float(np.min(t[t > 1e-6])) if np.any(t > 1e-6) else 1e-6
+                    raw_coord = 1.0 / t_min_g - 1.0 / np.clip(raw_targets, t_min_g, None)
+                else:
+                    raw_coord = raw_targets
+                c_min, c_max = raw_coord[0], raw_coord[-1]
+                if c_max == c_min:
+                    self.status.object = warn("Reference anchors have same coordinate value.")
+                    return
+                targets = ((raw_coord - c_min) / (c_max - c_min)).tolist()
+
+            coord_axis = cet.time_to_mobility_axis(t) if use_mob else t
+            for s in self._samples:
+                anchors = [xy[0] for xy in self._anchors_per_sample[s]]
+                if len(anchors) != self._N or not np.all(np.isfinite(anchors)):
+                    self.status.object = warn(f"Sample {s} is missing anchors for one or more steps.")
+                    return
+                if use_mob:
+                    a_arr = np.asarray(anchors, dtype=float)
+                    pos = t[t > 1e-6]
+                    t_min_g, t_max_g = float(np.min(pos)), float(np.max(pos))
+                    a_coord = (1.0 / t_min_g - 1.0 / np.clip(a_arr, t_min_g, None)) / max(1e-12, 1.0 / t_min_g - 1.0 / t_max_g)
+                else:
+                    a_coord = anchors
+                pseudo = cet.pseudotime_transform(coord_axis, a_coord, targets=targets, clamp=False)
+                y_clean = self.input_by_sample[s]["intensity"].to_numpy(dtype=float)
+                if use_jac:
+                    y_clean = cet.jacobian_area_preserve(t, y_clean, pseudo, normalize_scale=True)
+                P[s] = pseudo
+                Y_cols[s] = y_clean
+                # Compute warp distortion score
+                dtau = np.gradient(pseudo)
+                med_dtau = float(np.nanmedian(np.abs(dtau))) + 1e-12
+                distortions[s] = float(np.nanmean(np.abs(dtau / med_dtau - 1.0)))
 
         self.pseudotimes_df = P.copy()
-        
+        self.aligned_Y_df = pd.DataFrame({s: Y_cols[s] for s in self._samples}, index=P.index)
+
+        if distortions:
+            med_d = float(np.median(list(distortions.values())))
+            flagged = [f"`{k}` ({v:.2f})" for k, v in distortions.items() if v > max(0.25, 2.0 * med_d)]
+            summary = f"**Warping Distortion QC** — median: `{med_d:.3f}`, max: `{max(distortions.values()):.3f}`."
+            if flagged:
+                summary += f" High-warp samples (inspect capillary/anchors): {', '.join(flagged[:8])}."
+            self.distortion_md.object = summary
+
         # B) Build aligned dataset on a common pseudotime grid (for preview/export)
         Npts = len(t)
         grid = np.linspace(0.0, 1.0, Npts)
         aligned_by_sample = {}
         for s in self._samples:
             pseudo = P[s].to_numpy()
-            # use RAW intensities for export/downstream usually, or matched to viz?
-            # User previously said: "normalized curves preview also widgets offset/asinh"
-            # Keep raw in dict but viz handles the rest? 
-            # In old code: y = self.input_by_sample[s]["intensity"].to_numpy() + 1.0
-            y = self.input_by_sample[s]["intensity"].to_numpy()
+            y = Y_cols[s]
 
             order = np.argsort(pseudo)
             pseudo_sorted = pseudo[order]
@@ -607,7 +628,7 @@ class AlignmentController:
         self.aligned_by_sample = aligned_by_sample
 
         # C) Compose Y (norm_df) with same index/shape as P; columns are samples
-        Y = pd.DataFrame({s: Y_cols[s] for s in self._samples}, index=P.index)
+        Y = self.aligned_Y_df.copy()
 
         # Notify legacy listeners (previews/exports)
         for fn in self._aligned_listeners:
@@ -619,17 +640,15 @@ class AlignmentController:
         # Notify app with strict contract for NMF
         if callable(self.on_aligned):
             try:
-                # rows_are_traces=False: columns are samples
                 self.on_aligned(self.pseudotimes_df.copy(), Y.copy(), rows_are_traces=False)
             except Exception:
-                # keep UI alive even if bridge fails
                 pass
 
         # Enable CSV export/Display
         self._on_aligned_display_change()
         self.csv_download.disabled = False
         self.export_status.object = ok("CSV export is ready. Use the **Save** tool in the toolbar for images.")
-        self.status.object = ok("Alignment complete. You can export pseudotimes or proceed.")
+        self.status.object = ok(f"Alignment complete ({mode}). You can export pseudotimes or proceed.")
 
     def _on_aligned_display_change(self):
         if self.pseudotimes_df is None:
@@ -705,7 +724,10 @@ class AlignmentController:
         out = pd.DataFrame({"time": base_time})
         for s in samples:
             out[f"{s}_pt"] = self.pseudotimes_df[s].to_numpy()
-            out[s]         = self.input_by_sample[s]["intensity"].to_numpy() + 1.0
+            if hasattr(self, "aligned_Y_df") and self.aligned_Y_df is not None and s in self.aligned_Y_df.columns:
+                out[s] = self.aligned_Y_df[s].to_numpy()
+            else:
+                out[s] = self.input_by_sample[s]["intensity"].to_numpy()
 
         bio = io.BytesIO()
         out.to_csv(bio, index=False)

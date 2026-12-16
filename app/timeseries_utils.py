@@ -364,7 +364,7 @@ class TimeSeriesController:
         self.bridge_data(master_df=master)
         self.status.object = f"**Successfully merged {len(dfs)} uploaded files.**"
 
-    def bridge_data(self, loadings_df=None, meta_df=None, div_df=None, master_df=None):
+    def bridge_data(self, loadings_df=None, meta_df=None, div_df=None, master_df=None, aligned_P=None, aligned_Y=None, rows_are_traces=False):
         if master_df is not None:
             self.master_df = master_df.loc[:, ~master_df.columns.duplicated()].copy()
         else:
@@ -378,6 +378,19 @@ class TimeSeriesController:
             for d in dfs[1:]:
                 master = master.merge(d, left_index=True, right_index=True, how='outer', suffixes=("", "_dup"))
             self.master_df = master.loc[:, ~master.columns.duplicated()].copy()
+
+        # V3: If aligned traces are available, attach 1D Wasserstein distance to cohort barycenter
+        if aligned_P is not None and aligned_Y is not None and self.master_df is not None:
+            try:
+                import CEtools as cet
+                grid, X, names = cet.traces_to_common_grid(aligned_P, aligned_Y, rows_are_traces=rows_are_traces)
+                bary = cet.wasserstein_barycenter_1d(grid, X)
+                X_plus = np.vstack([bary[None, :], X])
+                D_all = cet.pairwise_wasserstein_1d(grid, X_plus, p=1)
+                w1_bary = pd.Series(D_all[0, 1:], index=names, name="W1_to_barycenter")
+                self.master_df["W1_to_barycenter"] = self.master_df.index.astype(str).map(w1_bary)
+            except Exception:
+                pass
             
         self._populate_dropdowns()
 
@@ -1118,6 +1131,8 @@ class TimeSeriesController:
         self.markov_status.object += msg_patients
             
         df['Next_State'] = df.groupby(p_col)[state_col].shift(-1)
+        if self.markov_time_type.value == "Continuous":
+            df['Delta_t'] = df.groupby(p_col)[t_col].shift(-1) - df[t_col]
         
         if cov_col and cov_col != "None":
             df['Next_Cov'] = df.groupby(p_col)[cov_col].shift(-1)
@@ -1339,21 +1354,22 @@ class TimeSeriesController:
                 X = df_A['X']
                 
                 if x_is_cont:
-                    # Logistic Regression
+                    # V3: Subject-Clustered GEE Logistic Regression (+ log(dt) adjustment if continuous time)
                     try:
-                        import statsmodels.api as sm
-                        X_sm = sm.add_constant(X)
-                        logit = sm.Logit(y, X_sm)
-                        res = logit.fit(disp=0)
-                        pval = res.pvalues['X']
-                        coef = res.params['X']
-                        or_val = np.exp(coef)
-                        ci = res.conf_int().loc['X']
+                        import CEtools as cet
+                        dt_vals = df_A['Delta_t'].to_numpy(dtype=float) if 'Delta_t' in df_A.columns else None
+                        res_gee = cet.fit_clustered_transition_logit(
+                            y.to_numpy(dtype=float),
+                            X.to_numpy(dtype=float),
+                            df_A[p_col].astype(str).to_numpy(),
+                            dt=dt_vals,
+                        )
                         results.append({
                             'From': stateA, 'To': stateB, 'N (Event/Total)': f"{n_B}/{len(df_A)}",
-                            'Odds Ratio': or_val, 'CI_Lower': np.exp(ci[0]), 'CI_Upper': np.exp(ci[1]), 'Coef': coef, 'p-value': pval, 'Test': 'Logit'
+                            'Odds Ratio': res_gee['or'], 'CI_Lower': res_gee['ci_lo'], 'CI_Upper': res_gee['ci_hi'],
+                            'Coef': res_gee['coef'], 'p-value': res_gee['p_value'], 'Test': res_gee['test']
                         })
-                    except:
+                    except Exception:
                         # Fallback to Mann-Whitney
                         from scipy.stats import mannwhitneyu
                         stat, pval = mannwhitneyu(X[y==1], X[y==0], alternative='two-sided')

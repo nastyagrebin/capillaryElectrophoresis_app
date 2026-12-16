@@ -73,8 +73,17 @@ class BaselineController:
     apply_btn: pn.widgets.Button   = field(default_factory=lambda: pn.widgets.Button(name="Apply baseline subtraction", button_type="success", disabled=True))
     skip_btn: pn.widgets.Button    = field(default_factory=lambda: pn.widgets.Button(name="Skip baseline subtraction", button_type="danger", disabled=True))
 
-    baseline_start: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Baseline Start (min)", value=0.0, width=150))
-    baseline_end: pn.widgets.FloatInput   = field(default_factory=lambda: pn.widgets.FloatInput(name="Baseline End (min)", value=0.0, width=150))
+    baseline_method: pn.widgets.Select = field(default_factory=lambda: pn.widgets.Select(
+        name="Baseline Method",
+        options=["arPLS (Auto, Recommended)", "AsLS (Asymmetric Least Squares)", "Fixed Window Mean (Legacy)", "Moving Median"],
+        value="arPLS (Auto, Recommended)",
+        width=240,
+    ))
+    log10_lam: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Smoothness log10(lambda)", value=6.0, step=0.5, start=2.0, end=10.0, width=165))
+    asls_p: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Asymmetry p (AsLS)", value=0.01, step=0.005, start=0.0001, end=0.5, width=150, visible=False))
+    median_window: pn.widgets.IntInput = field(default_factory=lambda: pn.widgets.IntInput(name="Median Window (pts)", value=501, step=50, start=11, end=5001, width=150, visible=False))
+    baseline_start: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Baseline Start (min)", value=0.0, width=150, visible=False))
+    baseline_end: pn.widgets.FloatInput   = field(default_factory=lambda: pn.widgets.FloatInput(name="Baseline End (min)", value=0.0, width=150, visible=False))
     preproc_offset: pn.widgets.FloatSlider = field(default_factory=lambda: pn.widgets.FloatSlider(name="Vertical offset", start=0.0, end=10.0, step=0.5, value=0.0, sizing_mode="stretch_width"))
     asinh_toggle: pn.widgets.Checkbox = field(default_factory=lambda: pn.widgets.Checkbox(name="Use asinh transform", value=True))
 
@@ -95,6 +104,7 @@ class BaselineController:
 
         # wire buttons
         self.preview_btn.on_click(self._on_preview_btn_click)
+        self.baseline_method.param.watch(self._on_method_change, "value")
         self.preproc_offset.param.watch(self._on_offset_change, "value")
         self.asinh_toggle.param.watch(self._on_offset_change, "value")
         self.apply_btn.on_click(self._on_apply)
@@ -103,7 +113,11 @@ class BaselineController:
 
         self.section = pn.Column(
             pn.pane.Markdown("### Baseline subtraction"),
-            pn.Row(self.preview_btn, pn.Spacer(width=10), self.baseline_start, self.baseline_end),
+            pn.Row(
+                self.preview_btn, pn.Spacer(width=10),
+                self.baseline_method, self.log10_lam, self.asls_p, self.median_window,
+                self.baseline_start, self.baseline_end,
+            ),
             pn.pane.Markdown(
                 "_Changes to the controls do not auto-refresh. Click **Show baseline subtraction preview** to update the plots._",
                 styles={"color": "#555"},
@@ -118,6 +132,14 @@ class BaselineController:
             sizing_mode="stretch_width",
             visible=False,
         )
+
+    def _on_method_change(self, event):
+        m = event.new
+        self.log10_lam.visible = m.startswith("arPLS") or m.startswith("AsLS")
+        self.asls_p.visible = m.startswith("AsLS")
+        self.median_window.visible = (m == "Moving Median")
+        self.baseline_start.visible = m.startswith("Fixed Window")
+        self.baseline_end.visible = m.startswith("Fixed Window")
 
     def _build_linked_pair(self, left: Dict[str, pd.DataFrame], right: Dict[str, pd.DataFrame]) -> Tuple[bokeh.plotting.Figure, bokeh.plotting.Figure]:
         off = self.preproc_offset.value
@@ -142,13 +164,31 @@ class BaselineController:
         if not self.input_by_sample:
             self.status.object = warn("No input data. Apply or skip smoothing first.")
             return
+        method = self.baseline_method.value
+        lam = 10.0 ** float(self.log10_lam.value)
+        p_val = float(self.asls_p.value)
+        med_w = int(self.median_window.value)
         t_start = self.baseline_start.value
         t_end   = self.baseline_end.value
         out: Dict[str, pd.DataFrame] = {}
+        try:
+            import CEtools as cet
+        except Exception:
+            cet = None
         for nm, df in self.input_by_sample.items():
-            t = df["time"].to_numpy()
-            y = df["intensity"].to_numpy()
-            z = _subtract_fixed_range_baseline(t, y, t_start, t_end)
+            t = df["time"].to_numpy(dtype=float)
+            y = df["intensity"].to_numpy(dtype=float)
+            if method.startswith("arPLS") and cet is not None and hasattr(cet, "baseline_arpls"):
+                bg = cet.baseline_arpls(y, lam=lam)
+                z = y - bg
+            elif method.startswith("AsLS") and cet is not None and hasattr(cet, "baseline_asls"):
+                bg = cet.baseline_asls(y, lam=lam, p=p_val)
+                z = y - bg
+            elif method == "Moving Median":
+                bg = _moving_median_baseline(y, window=med_w)
+                z = y - bg
+            else:
+                z = _subtract_fixed_range_baseline(t, y, t_start, t_end)
             out[nm] = pd.DataFrame({"time": t, "intensity": z})
         self.output_by_sample = out
 

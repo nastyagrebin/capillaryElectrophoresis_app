@@ -157,13 +157,27 @@ class VizController:
         self.status = pn.pane.Markdown("", sizing_mode="fixed")
 
         # ---- PCA controls/plot ----
-        self.pca_n = pn.widgets.IntInput(name="# PCs for PCA", value=10, start=2, end=50, width=140)
-        self.pca_x = pn.widgets.IntInput(name="PC X (1-based)", value=1, start=1, end=50, width=140)
-        self.pca_y = pn.widgets.IntInput(name="PC Y (1-based)", value=2, start=1, end=50, width=140)
-        self.pls_x = pn.widgets.IntInput(name="LV X (1-based)", value=1, start=1, end=10, width=140)
-        self.pls_y = pn.widgets.IntInput(name="LV Y (1-based)", value=2, start=1, end=10, width=140)
+        self.feature_scaling = pn.widgets.Select(
+            name="Feature Scaling / Geometry",
+            options={
+                "Pareto (Recommended)": "pareto",
+                "CLR (Compositional)": "clr",
+                "Hellinger (Sqrt)": "hellinger",
+                "Z-score (Legacy)": "zscore",
+            },
+            value="pareto",
+            width=200,
+        )
+        self.pls_group_col = pn.widgets.Select(name="Subject ID for Grouped CV (optional)", options=["None"], value="None", width=210)
+        self.pca_n = pn.widgets.IntInput(name="# PCs for PCA", value=10, start=2, end=50, width=120)
+        self.pca_x = pn.widgets.IntInput(name="PC X (1-based)", value=1, start=1, end=50, width=120)
+        self.pca_y = pn.widgets.IntInput(name="PC Y (1-based)", value=2, start=1, end=50, width=120)
+        self.pls_x = pn.widgets.IntInput(name="LV X (1-based)", value=1, start=1, end=10, width=120)
+        self.pls_y = pn.widgets.IntInput(name="LV Y (1-based)", value=2, start=1, end=10, width=120)
         self.pca_pane = TitledPlotPane(sizing_mode="stretch_width")
         self.pls_pane = TitledPlotPane(sizing_mode="stretch_width")
+        self.pls_cv_md = pn.pane.Markdown("", sizing_mode="stretch_width")
+        self.pls_vip_pane = TitledPlotPane(sizing_mode="stretch_width", visible=False)
         self.pca_scree_pane = TitledPlotPane(sizing_mode="stretch_width")
         self.pc_loadings_pane = TitledPlotPane(sizing_mode="stretch_width")
 
@@ -191,12 +205,14 @@ class VizController:
             self.slice_rules_md,
             pn.layout.Divider(),
 
-            pn.pane.Markdown("### PCA / PLS-DA of NMF loadings (colored)"),
-            pn.Row(self.pca_n, pn.Spacer(width=10), self.pca_x, pn.Spacer(width=10), self.pca_y, pn.Spacer(width=10), self.pls_x, pn.Spacer(width=10), self.pls_y),
+            pn.pane.Markdown("### PCA / Validated PLS-DA of Decomposition Loadings"),
+            pn.Row(self.feature_scaling, pn.Spacer(width=10), self.pls_group_col, pn.Spacer(width=10), self.pca_n, self.pca_x, self.pca_y, self.pls_x, self.pls_y),
             pn.Row(self.pca_caption, self.pca_send_btn, self.pca_send_status),
             self.pca_pane,
             pn.Row(self.pls_caption, self.pls_send_btn, self.pls_send_status),
+            self.pls_cv_md,
             self.pls_pane,
+            self.pls_vip_pane,
             pn.pane.Markdown("#### PCA scree & PC loadings"),
             pn.Row(self.scree_caption, self.scree_send_btn, self.scree_send_status),
             self.pca_scree_pane,
@@ -228,6 +244,8 @@ class VizController:
 
 
         # Independent watchers
+        self.feature_scaling.param.watch(lambda *_: self._refresh_all(), "value")
+        self.pls_group_col.param.watch(lambda *_: self._update_pca(), "value")
         self.color_source.param.watch(self._on_color_source_change, "value")
         self.meta_col_select.param.watch(lambda *_: self._refresh_all(), "value")
         self.div_metric_select.param.watch(lambda *_: self._refresh_all(), "value")
@@ -505,6 +523,8 @@ class VizController:
         opts = [c for c in df.columns if c != "sample"]
         self.meta_col_select.options = opts
         if opts: self.meta_col_select.value = opts[0]
+        self.pls_group_col.options = ["None"] + opts
+        self.pls_group_col.value = "None"
         
         df["sample"] = df["sample"].astype(str)
         if self.samples:
@@ -538,7 +558,7 @@ class VizController:
             H_subset = self.H_df.loc[self.H_df.index.isin(valid_samples)].copy()
             if H_subset.empty: return
             
-            X = cet.prepare_features(H_subset, row_norm="l1", zscore_cols=True)
+            X = cet.prepare_features_v3(H_subset, row_norm="l1", scaling=str(self.feature_scaling.value))
             ncom = int(self.pca_n.value)
             pcx  = int(self.pca_x.value)
             pcy  = int(self.pca_y.value)
@@ -607,43 +627,89 @@ class VizController:
                 p.legend.click_policy = "hide"
                 p.add_layout(p.legend[0], "right")
 
-                # PLS-DA
-                from sklearn.cross_decomposition import PLSRegression
+                # PLS-DA (V3: Cross-Validated with R2Y, Q2, Permutation p-value, and VIP profile)
+                self.pls_cv_md.object = ""
+                self.pls_vip_pane.visible = False
                 unique_valid = [c for c in unique if c != "NA"]
                 if len(unique_valid) >= 2:
-                    cat_to_int = {c: i for i, c in enumerate(unique_valid)}
-                    y_int = np.array([cat_to_int.get(c, -1) for c in cats])
-                    valid_mask = (y_int != -1)
-                    if valid_mask.sum() > 2:
-                        y_onehot = np.zeros((valid_mask.sum(), len(unique_valid)))
-                        y_onehot[np.arange(valid_mask.sum()), y_int[valid_mask]] = 1
+                    valid_mask = np.array([c != "NA" for c in cats], dtype=bool)
+                    if valid_mask.sum() >= 4:
                         lv_x = int(self.pls_x.value)
                         lv_y = int(self.pls_y.value)
                         ncom_pls = max(lv_x, lv_y)
 
-                        pls = PLSRegression(n_components=ncom_pls)
-                        pls.fit(X[valid_mask], y_onehot)
-                        scores_pls = pls.transform(X)
-                        pls_x_vals, pls_y_vals = scores_pls[:, lv_x - 1], scores_pls[:, lv_y - 1]
-                        
-                        pls_title = f"PLS_LV{lv_x}{lv_y}{c_suffix}"
-                        pls_p = bokeh.plotting.figure(
-                            width=calc_width, height=calc_height,
-                            title=pls_title,
-                            x_axis_label=f"LV{lv_x}", y_axis_label=f"LV{lv_y}",
-                            tools="hover,pan,box_zoom,reset,save",
-                            active_scroll=None,
-                            output_backend="svg" if self.svg_export.value else "canvas",
+                        # Optional subject grouping for GroupKFold
+                        cv_groups = None
+                        gcol = self.pls_group_col.value
+                        if gcol and gcol != "None" and self.meta_table.value is not None and gcol in self.meta_table.value.columns:
+                            mt = self.meta_table.value.copy()
+                            if "sample" in mt.columns:
+                                gmap = dict(zip(mt["sample"].astype(str), mt[gcol].astype(str)))
+                                cv_groups = [gmap.get(s, s) for s in labels[valid_mask]]
+
+                        pls_res = cet.validated_plsda(
+                            X[valid_mask],
+                            [c for c, m in zip(cats, valid_mask) if m],
+                            n_components=ncom_pls,
+                            groups=cv_groups,
+                            n_perm=30,
                         )
-                        for c in unique:
-                            mask = (np.array(cats) == c)
-                            src = bokeh.models.ColumnDataSource(dict(x=pls_x_vals[mask], y=pls_y_vals[mask], label=labels[mask]))
-                            pls_p.circle("x", "y", size=8, alpha=0.9, line_color=None, fill_color=cmap[c],
-                                         source=src, legend_label=str(c)[:12])
-                        _add_ellipses(pls_p, pls_x_vals, pls_y_vals, cats, cmap)
-                        pls_p.legend.click_policy = "hide"
-                        pls_p.add_layout(pls_p.legend[0], "right")
-                        pls_p.add_tools(bokeh.models.HoverTool(tooltips=[("sample", "@label"), ("x", "@x{0.000}"), ("y", "@y{0.000}")]))
+                        if "error" not in pls_res:
+                            pls = pls_res["model"]
+                            scores_pls = pls.transform(X)
+                            ix_p = min(lv_x - 1, scores_pls.shape[1] - 1)
+                            iy_p = min(lv_y - 1, scores_pls.shape[1] - 1)
+                            pls_x_vals, pls_y_vals = scores_pls[:, ix_p], scores_pls[:, iy_p]
+
+                            q2 = pls_res["q2"]
+                            r2y = pls_res["r2y"]
+                            cv_acc = pls_res["cv_accuracy"] * 100.0
+                            perm_p = pls_res["perm_p_value"]
+                            cv_kind = f"GroupKFold ({gcol})" if cv_groups is not None else "StratifiedKFold"
+                            warn_txt = " — *Warning: low Q^2 or non-significant permutation; visual separation may reflect overfitting.*" if (q2 < 0.2 or perm_p > 0.05) else ""
+                            self.pls_cv_md.object = (
+                                f"**PLS-DA Validation ({cv_kind}):** R^2Y = `{r2y:.3f}`, "
+                                f"Q^2 = `{q2:.3f}`, CV Accuracy = `{cv_acc:.1f}%`, "
+                                f"Permutation p = `{perm_p:.3f}`{warn_txt}"
+                            )
+
+                            pls_title = f"PLS_LV{lv_x}{lv_y}{c_suffix}"
+                            pls_p = bokeh.plotting.figure(
+                                width=calc_width, height=calc_height,
+                                title=pls_title,
+                                x_axis_label=f"LV{lv_x}", y_axis_label=f"LV{lv_y}",
+                                tools="hover,pan,box_zoom,reset,save",
+                                active_scroll=None,
+                                output_backend="svg" if self.svg_export.value else "canvas",
+                            )
+                            for c in unique:
+                                mask = (np.array(cats) == c)
+                                src = bokeh.models.ColumnDataSource(dict(x=pls_x_vals[mask], y=pls_y_vals[mask], label=labels[mask]))
+                                pls_p.circle("x", "y", size=8, alpha=0.9, line_color=None, fill_color=cmap[c],
+                                             source=src, legend_label=str(c)[:12])
+                            _add_ellipses(pls_p, pls_x_vals, pls_y_vals, cats, cmap)
+                            pls_p.legend.click_policy = "hide"
+                            pls_p.add_layout(pls_p.legend[0], "right")
+                            pls_p.add_tools(bokeh.models.HoverTool(tooltips=[("sample", "@label"), ("x", "@x{0.000}"), ("y", "@y{0.000}")]))
+
+                            # VIP profile figure
+                            vip = pls_res["vip"]
+                            feat_names = list(H_subset.columns.astype(str))
+                            vip_x = np.arange(len(feat_names))
+                            vip_colors = ["#dc2626" if v >= 1.0 else "#64748b" for v in vip]
+                            vip_src = bokeh.models.ColumnDataSource(dict(x=vip_x, vip=vip, feature=feat_names, color=vip_colors))
+                            vip_fig = bokeh.plotting.figure(
+                                height=260, sizing_mode="stretch_width",
+                                title=f"PLS-DA VIP Profile ({cvar}) — Red: VIP >= 1.0",
+                                x_axis_label="Feature / Basis / Motif Index", y_axis_label="VIP Score",
+                                tools="hover,pan,wheel_zoom,box_zoom,reset,save",
+                                output_backend="svg" if self.svg_export.value else "canvas",
+                            )
+                            vip_fig.vbar(x="x", top="vip", width=0.75, source=vip_src, fill_color="color", line_color=None, alpha=0.85)
+                            vip_fig.add_layout(bokeh.models.Span(location=1.0, dimension="width", line_dash="dashed", line_color="#dc2626", line_width=1.5))
+                            vip_fig.hover.tooltips = [("Feature", "@feature"), ("VIP", "@vip{0.000}")]
+                            self.pls_vip_pane.object = vip_fig
+                            self.pls_vip_pane.visible = True
 
             else:
                 vals = []

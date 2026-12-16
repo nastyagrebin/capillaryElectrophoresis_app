@@ -101,6 +101,10 @@ def find_electropherogram_peaks(
     if prominence_mode == "relative":
         scale = float(np.ptp(y)) or 1.0
         prom_thresh = max(0.0, prom_thresh * scale)
+    elif prominence_mode == "snr_adaptive":
+        import CEtools as cet
+        sigma_n = cet.estimate_noise_sigma(y)
+        prom_thresh = max(1e-9, prom_thresh * sigma_n)
     else:
         prom_thresh = max(0.0, prom_thresh)
 
@@ -366,8 +370,8 @@ class DiversityController:
         # ---- Controls ----
         self.value_kind  = pn.widgets.Select(name="Peak value", options=["area", "height"], value="area", width=160)
         
-        self.prominence = pn.widgets.FloatInput(name="Peak prominence", value=0.05, step=0.005, width=180)
-        self.prom_mode  = pn.widgets.Select(name="Prominence mode", options=["absolute", "relative"], value="absolute", width=160)
+        self.prominence = pn.widgets.FloatInput(name="Peak prominence (or SNR k)", value=0.05, step=0.005, width=190)
+        self.prom_mode  = pn.widgets.Select(name="Prominence mode", options=["absolute", "relative", "snr_adaptive"], value="absolute", width=160)
         self.distance = pn.widgets.IntInput(name="Min peak distance (pts)", value=1, start=1, end=999, width=160)
         self.width = pn.widgets.IntInput(name="Min peak width (pts)", value=1, start=1, end=999, width=160)
         self.baseline_window = pn.widgets.FloatInput(name="Sliding window baseline (t)", value=0.1, step=0.01, width=220)
@@ -408,12 +412,32 @@ class DiversityController:
         )
         self.peaks_csv_name.param.watch(lambda e: setattr(self.peaks_download, "filename", e.new or "peaks.csv"), "value")
 
+        # ---- V3 Beta Diversity (1D Wasserstein / Optimal Transport) Controls ----
+        self.beta_meta_file = pn.widgets.FileInput(accept=".csv,.xlsx", multiple=False)
+        self.beta_meta_file.param.watch(self._on_beta_meta_upload, "value")
+        self.beta_meta_df: Optional[pd.DataFrame] = None
+        self.beta_sample_col = pn.widgets.Select(name="Sample ID col", options=[], width=150)
+        self.beta_group_col = pn.widgets.Select(name="Group col (PERMANOVA & Barycenters)", options=["None"], value="None", width=220)
+        self.beta_strata_col = pn.widgets.Select(name="Subject Strata col (optional)", options=["None"], value="None", width=200)
+        self.beta_p_order = pn.widgets.Select(name="Wasserstein Order", options={"W1 (Earth Mover)": 1, "W2 (Quadratic)": 2}, value=1, width=160)
+        self.beta_run_btn = pn.widgets.Button(name="Compute 1D Wasserstein Beta Diversity", button_type="success", disabled=True)
+        self.beta_run_btn.on_click(self._on_compute_beta)
+        self.beta_status = pn.pane.Markdown("", sizing_mode="stretch_width")
+        self.beta_pcoa_pane = TitledPlotPane(sizing_mode="stretch_width")
+        self.beta_bary_pane = TitledPlotPane(sizing_mode="stretch_width")
+        self.beta_dist_df: Optional[pd.DataFrame] = None
+        self.beta_csv_download = pn.widgets.FileDownload(
+            label="Download Wasserstein Distance Matrix CSV", filename="wasserstein_beta_diversity.csv",
+            button_type="primary", embed=False, auto=False, callback=self._beta_csv_bytes, disabled=True
+        )
+
         # ---- Layout ----
         self.section = pn.Column(
-            pn.pane.Markdown("## 6) Alpha Diversity"),
+            pn.pane.Markdown("## 6) Alpha & Beta Diversity (V3)"),
             pn.pane.Markdown(
-                "_Peaks are detected on each aligned trace and their absolute **areas** (or heights) are "
-                "used to compute alpha-diversity metrics for each sample independently._",
+                "_Computes both peak-based alpha diversity (supports SNR-adaptive prominence) and threshold-free "
+                "**Continuous / Functional Diversity** (Continuous Hill numbers & Rao's Quadratic Entropy), plus "
+                "**1D Wasserstein Optimal Transport** beta diversity, barycenters, and stratified PERMANOVA._",
                 styles={"color": "#555"}
             ),
             pn.pane.Markdown("**Upload Pre-Aligned Data (Optional):**", styles={"color":"#555", "margin-top": "10px"}),
@@ -427,6 +451,13 @@ class DiversityController:
             self.table,
             pn.Row(self.csv_name, pn.Spacer(width=12), self.csv_download, pn.Spacer(width=20), self.table_caption, self.table_send_btn, self.table_send_status),
             pn.Row(self.peaks_csv_name, pn.Spacer(width=12), self.peaks_download),
+            pn.layout.Divider(),
+            pn.pane.Markdown("### Beta Diversity (1D Wasserstein Optimal Transport, Barycenters & PERMANOVA)"),
+            pn.Row(pn.pane.Markdown("Optional metadata CSV/XLSX for grouping & PERMANOVA:"), self.beta_meta_file),
+            pn.Row(self.beta_sample_col, self.beta_group_col, self.beta_strata_col, self.beta_p_order, self.beta_run_btn),
+            self.beta_status,
+            pn.Row(self.beta_pcoa_pane, self.beta_bary_pane, sizing_mode="stretch_width"),
+            self.beta_csv_download,
             pn.layout.Divider(),
             pn.pane.Markdown("### Detected Peaks"),
             self.plots_column,
@@ -457,6 +488,7 @@ class DiversityController:
         self.rows_are_traces = bool(rows_are_traces)
         self.samples = list(map(str, (pseudotimes_df.index if rows_are_traces else pseudotimes_df.columns).astype(str)))
         self.compute_btn.disabled = not bool(self.samples)
+        self.beta_run_btn.disabled = not bool(self.samples)
 
         # Make the tab usable
         self.section.visible = True
@@ -521,7 +553,9 @@ class DiversityController:
             value = "area" if str(self.value_kind.value) == "area" else "height"
 
             prom = float(self.prominence.value)
-            prom_mode = "relative" if str(self.prom_mode.value) == "relative" else "absolute"
+            prom_mode = str(self.prom_mode.value)
+            if prom_mode not in ("absolute", "relative", "snr_adaptive"):
+                prom_mode = "absolute"
             dist = int(self.distance.value) if int(self.distance.value) > 0 else None
             wid  = int(self.width.value) if int(self.width.value) > 0 else None
 
@@ -559,17 +593,23 @@ class DiversityController:
                 edge_smooth_window=e_smooth,
             )
 
-            # Compose metrics table
-            # alpha_all is list of dicts with keys: richness, shannon, shannon_effective, simpson_D, gini_simpson, hill_q0,q1,q2, pielou_evenness
+            # Compose metrics table (peak-based + V3 continuous & functional diversity)
+            import CEtools as cet
             key_union = set()
-            for d, t_auc, r_auc in zip(alpha_all, total_aucs, roi_aucs):
+            for (x, y), d, t_auc, r_auc in zip(XY, alpha_all, total_aucs, roi_aucs):
                 d["total_auc"] = t_auc
                 d["roi_auc"] = r_auc
+                try:
+                    c_metrics = cet.continuous_diversity_metrics(x, y, roi=roi)
+                    d.update(c_metrics)
+                except Exception:
+                    pass
                 key_union.update(d.keys())
             cols = sorted(key_union)
             rows = [{k: float(d.get(k, np.nan)) for k in cols} for d in alpha_all]
             df = pd.DataFrame(rows, index=names, columns=cols)
             df.index.name = "sample"
+            self.metric_df = df
 
             self.metrics_df = df
             self.table.value = df.reset_index()
@@ -778,6 +818,136 @@ class DiversityController:
         p.xgrid.grid_line_color = None
         p.ygrid.grid_line_color = None
         return p
+
+    def _on_beta_meta_upload(self, event):
+        if not event.new:
+            return
+        try:
+            fname = (self.beta_meta_file.filename or "").lower()
+            if fname.endswith(".xlsx") or fname.endswith(".xls"):
+                df = pd.read_excel(io.BytesIO(event.new))
+            else:
+                df = pd.read_csv(io.BytesIO(event.new))
+            self.beta_meta_df = df
+            cols = list(df.columns.astype(str))
+            self.beta_sample_col.options = cols
+            if cols:
+                self.beta_sample_col.value = cols[0]
+            self.beta_group_col.options = ["None"] + cols
+            self.beta_strata_col.options = ["None"] + cols
+            self.beta_status.object = ok(f"Loaded metadata ({len(df)} rows) for Wasserstein PERMANOVA & Barycenters.")
+        except Exception as e:
+            self.beta_status.object = warn(f"Failed to load metadata: {e}")
+
+    def _on_compute_beta(self, _=None):
+        if self.pseudotimes_df is None or self.norm_df is None:
+            self.beta_status.object = warn("Aligned data not set.")
+            return
+        try:
+            import CEtools as cet
+            import common_plot
+            from bokeh.plotting import figure
+            from bokeh.models import ColumnDataSource, HoverTool
+
+            roi = (float(self.roi_lo.value), float(self.roi_hi.value))
+            grid, X, names = cet.traces_to_common_grid(
+                self.pseudotimes_df, self.norm_df, mask_range=roi, grid_size=400, rows_are_traces=self.rows_are_traces
+            )
+            p_ord = int(self.beta_p_order.value)
+            D = cet.pairwise_wasserstein_1d(grid, X, p=p_ord)
+            self.beta_dist_df = pd.DataFrame(D, index=names, columns=names)
+            self.beta_csv_download.disabled = False
+
+            coords, var_exp = cet.pcoa_from_distance_matrix(D, n_components=2)
+            v1 = var_exp[0] * 100.0 if len(var_exp) > 0 else 0.0
+            v2 = var_exp[1] * 100.0 if len(var_exp) > 1 else 0.0
+
+            # Optional grouping + PERMANOVA + Barycenters
+            group_labels = None
+            strata_labels = None
+            perm_summary = ""
+            if self.beta_meta_df is not None and self.beta_group_col.value != "None" and self.beta_sample_col.value:
+                scol = self.beta_sample_col.value
+                gcol = self.beta_group_col.value
+                stcol = self.beta_strata_col.value
+                mdf = self.beta_meta_df.copy()
+                mdf["_sid"] = mdf[scol].astype(str).str.strip()
+                gmap = dict(zip(mdf["_sid"], mdf[gcol].astype(str)))
+                group_labels = [gmap.get(s, "NA") for s in names]
+                if stcol != "None" and stcol in mdf.columns:
+                    smap = dict(zip(mdf["_sid"], mdf[stcol].astype(str)))
+                    strata_labels = [smap.get(s, s) for s in names]
+
+                valid_idx = [i for i, g in enumerate(group_labels) if g != "NA"]
+                if len(valid_idx) >= 4:
+                    D_sub = D[np.ix_(valid_idx, valid_idx)]
+                    g_sub = [group_labels[i] for i in valid_idx]
+                    st_sub = [strata_labels[i] for i in valid_idx] if strata_labels is not None else None
+                    res = cet.permanova(D_sub, g_sub, n_perm=499, strata=st_sub)
+                    st_txt = f" (stratified by {stcol})" if st_sub is not None else ""
+                    perm_summary = (
+                        f" | **PERMANOVA{st_txt}:** pseudo-F = `{res['pseudo_F']:.3f}`, "
+                        f"R^2 = `{res['R2']:.3f}`, p = `{res['p_value']:.4f}`"
+                    )
+
+            p_pcoa = figure(
+                height=380, sizing_mode="stretch_width",
+                title=f"1D Wasserstein (W{p_ord}) PCoA",
+                x_axis_label=f"PCo1 ({v1:.1f}%)", y_axis_label=f"PCo2 ({v2:.1f}%)",
+                tools="pan,wheel_zoom,box_zoom,reset,save,hover",
+            )
+            if group_labels is not None:
+                uniq = sorted(set(group_labels))
+                pal = common_plot._palette(len(uniq))
+                for idx_g, g in enumerate(uniq):
+                    mask = [i for i, v in enumerate(group_labels) if v == g]
+                    src = ColumnDataSource(dict(
+                        x=coords[mask, 0], y=coords[mask, 1],
+                        sample=[names[i] for i in mask], group=[g] * len(mask)
+                    ))
+                    p_pcoa.circle("x", "y", size=9, alpha=0.85, color=pal[idx_g % len(pal)], source=src, legend_label=str(g)[:15])
+                p_pcoa.legend.click_policy = "hide"
+                p_pcoa.add_layout(p_pcoa.legend[0], "right")
+                p_pcoa.hover.tooltips = [("Sample", "@sample"), ("Group", "@group"), ("PCo1", "@x{0.000}"), ("PCo2", "@y{0.000}")]
+            else:
+                src = ColumnDataSource(dict(x=coords[:, 0], y=coords[:, 1], sample=names))
+                p_pcoa.circle("x", "y", size=9, alpha=0.85, color="#2563eb", source=src)
+                p_pcoa.hover.tooltips = [("Sample", "@sample"), ("PCo1", "@x{0.000}"), ("PCo2", "@y{0.000}")]
+            self.beta_pcoa_pane.object = p_pcoa
+
+            # Wasserstein Barycenters plot
+            p_bary = figure(
+                height=380, sizing_mode="stretch_width",
+                title="Wasserstein Barycenters (Sharp Group-Average Electropherograms)",
+                x_axis_label="Pseudotime", y_axis_label="Intensity",
+                tools="pan,wheel_zoom,box_zoom,reset,save,hover",
+            )
+            if group_labels is not None:
+                uniq = [g for g in sorted(set(group_labels)) if g != "NA"]
+                pal = common_plot._palette(max(1, len(uniq)))
+                for idx_g, g in enumerate(uniq):
+                    mask = [i for i, v in enumerate(group_labels) if v == g]
+                    bary = cet.wasserstein_barycenter_1d(grid, X[mask])
+                    p_bary.line(grid, bary, line_width=2.5, color=pal[idx_g % len(pal)], alpha=0.9, legend_label=f"{g} (n={len(mask)})")
+                if p_bary.legend:
+                    p_bary.legend.click_policy = "hide"
+                    p_bary.add_layout(p_bary.legend[0], "right")
+            else:
+                bary_all = cet.wasserstein_barycenter_1d(grid, X)
+                p_bary.line(grid, bary_all, line_width=2.5, color="#1e293b", legend_label=f"All samples (n={len(names)})")
+            self.beta_bary_pane.object = p_bary
+
+            self.beta_status.object = ok(f"Computed {len(names)}x{len(names)} W{p_ord} distance matrix & barycenters.{perm_summary}")
+        except Exception as e:
+            self.beta_status.object = warn(f"Wasserstein beta diversity failed: {e}")
+
+    def _beta_csv_bytes(self):
+        if self.beta_dist_df is None or self.beta_dist_df.empty:
+            return io.BytesIO(b"")
+        bio = io.BytesIO()
+        self.beta_dist_df.to_csv(bio)
+        bio.seek(0)
+        return bio
 
     def _csv_bytes(self):
         df = self.metrics_df

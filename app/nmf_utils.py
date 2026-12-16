@@ -77,20 +77,36 @@ class NMFController:
         self.on_aligned_imported: Optional[Callable[[pd.DataFrame, pd.DataFrame, bool], None]] = None
 
         # ---------- Controls ----------
-        self.k_slider = pn.widgets.IntSlider(name="K (number of basis)", start=20, end=500, value=250, step=5, width=260)
-        self.l2_input = pn.widgets.FloatInput(name="L2 (ridge)", value=1e-5, step=1e-5, start=0.0, width=160)
-        self.roi_lo = pn.widgets.FloatInput(name="ROI start (t)", value=0.0, step=0.01, width=120)
-        self.roi_hi = pn.widgets.FloatInput(name="ROI end (t)", value=1.0, step=0.01, width=120)
-        self.sample_select = pn.widgets.Select(name="Sample for preview", options=[], value=None, width=260)
-        self.asinh_toggle = pn.widgets.Toggle(name="Plot asinh", value=False, button_type="primary", width=120)
+        self.decomp_mode = pn.widgets.Select(
+            name="Decomposition Method",
+            options=[
+                "True Low-Rank NMF / MCR-ALS (Learned Motifs)",
+                "Adaptive Consensus Peak Dictionary (Heteroscedastic)",
+                "Fixed Gaussian NNLS (Legacy, L2 Fixed)",
+            ],
+            value="True Low-Rank NMF / MCR-ALS (Learned Motifs)",
+            width=330,
+        )
+        self.r_slider = pn.widgets.IntSlider(name="R (number of latent motifs)", start=2, end=30, value=8, step=1, width=220)
+        self.k_slider = pn.widgets.IntSlider(name="K (number of basis)", start=20, end=500, value=250, step=5, width=220, visible=False)
+        self.max_peaks_input = pn.widgets.IntInput(name="Max Consensus Peaks", value=60, start=5, end=200, width=150, visible=False)
+        self.prom_snr_input = pn.widgets.FloatInput(name="Peak Prominence (SNR x sigma)", value=4.0, step=0.5, start=1.0, end=50.0, width=180, visible=False)
+        self.l2_input = pn.widgets.FloatInput(name="L2 / Sparsity Penalty", value=1e-4, step=1e-4, start=0.0, width=160)
+        self.roi_lo = pn.widgets.FloatInput(name="ROI start (t)", value=0.0, step=0.01, width=110)
+        self.roi_hi = pn.widgets.FloatInput(name="ROI end (t)", value=1.0, step=0.01, width=110)
+        self.sample_select = pn.widgets.Select(name="Sample for preview", options=[], value=None, width=220)
+        self.asinh_toggle = pn.widgets.Toggle(name="Plot asinh", value=False, button_type="primary", width=110)
         self.exclude_group = pn.widgets.CheckBoxGroup(name="Samples to Exclude", options=[], value=[], inline=True)
         self.preview_btn = pn.widgets.Button(name="Preview reconstruction", button_type="success", disabled=True)
-        self.calc_btn = pn.widgets.Button(name="Calculate NMF Loadings", button_type="success", disabled=True)
+        self.calc_btn = pn.widgets.Button(name="Calculate Decomposition", button_type="success", disabled=True)
         self.status = pn.pane.Markdown("", sizing_mode="stretch_width")
 
         # ---------- Plots ----------
         self.recon_pane = TitledPlotPane(sizing_mode="stretch_width")
+        self.motifs_pane = TitledPlotPane(sizing_mode="stretch_width", visible=False)
         self.heatmap_pane = TitledPlotPane(sizing_mode="stretch_width")
+        self.H_motifs = None
+        self.motif_grid = None
 
         # ---------- Export ----------
         self.csv_name = pn.widgets.TextInput(name="Loadings CSV filename", value="nmf_loadings.csv", width=260)
@@ -126,11 +142,13 @@ class NMFController:
             *csv_block,
             pn.pane.Markdown("### Sample Management"),
             pn.Column(pn.pane.Markdown("Check samples to **exclude** from NMF:"), self.exclude_group, sizing_mode="stretch_width", styles={'background': '#f9f9f9', 'padding': '10px', 'border-radius': '5px'}),
-            pn.Row(self.k_slider, pn.Spacer(width=12), self.l2_input, pn.Spacer(width=12), self.roi_lo, pn.Spacer(width=12), self.roi_hi, pn.Spacer(width=12), self.sample_select, pn.Spacer(width=12), self.asinh_toggle),
+            pn.Row(self.decomp_mode, pn.Spacer(width=10), self.r_slider, self.k_slider, self.max_peaks_input, self.prom_snr_input),
+            pn.Row(self.l2_input, pn.Spacer(width=10), self.roi_lo, pn.Spacer(width=10), self.roi_hi, pn.Spacer(width=10), self.sample_select, pn.Spacer(width=10), self.asinh_toggle),
             pn.Row(self.preview_btn, pn.Spacer(width=12), self.calc_btn),
             self.recon_pane,
+            self.motifs_pane,
             pn.layout.Divider(),
-            pn.pane.Markdown("### NMF loadings heatmap"),
+            pn.pane.Markdown("### Decomposition loadings heatmap"),
             self.heatmap_pane,
             pn.Row(self.csv_name, pn.Spacer(width=10), self.csv_download),
             self.status,
@@ -139,14 +157,24 @@ class NMFController:
         )
 
         # ---------- Wire ----------
+        self.decomp_mode.param.watch(self._on_mode_change, "value")
         self.preview_btn.on_click(self._on_preview)
         self.calc_btn.on_click(self._on_calculate)
+        self.r_slider.param.watch(lambda *_: self._maybe_enable_preview(), "value")
         self.k_slider.param.watch(lambda *_: self._maybe_enable_preview(), "value")
         self.l2_input.param.watch(lambda *_: self._maybe_enable_preview(), "value")
         self.sample_select.param.watch(lambda *_: self._maybe_enable_preview(), "value")
         self.csv_download.callback = self._csv_bytes
 
         self.aligned_load_btn.on_click(self._on_load_aligned_csv)
+
+    def _on_mode_change(self, event):
+        m = event.new
+        self.r_slider.visible = m.startswith("True Low-Rank")
+        self.k_slider.visible = m.startswith("Fixed Gaussian")
+        self.max_peaks_input.visible = m.startswith("Adaptive Consensus")
+        self.prom_snr_input.visible = m.startswith("Adaptive Consensus")
+        self.motifs_pane.visible = m.startswith("True Low-Rank") and (self.H_motifs is not None)
 
     # ---------- External API ----------
     def set_alignment_input(self, pseudotimes_df: pd.DataFrame, norm_df: pd.DataFrame, *, rows_are_traces: bool) -> None:
@@ -223,19 +251,80 @@ class NMFController:
         ok_ready = (self.pseudotimes_df is not None) and (self.norm_df is not None) and (self.sample_select.value is not None)
         self.preview_btn.disabled = not ok_ready
 
+    def _run_decomposition(self, P_sub: pd.DataFrame, Y_sub: pd.DataFrame):
+        import CEtools as cet
+        mode = self.decomp_mode.value
+        roi = (float(self.roi_lo.value), float(self.roi_hi.value))
+        l2 = float(self.l2_input.value)
+        if mode.startswith("True Low-Rank"):
+            R = int(self.r_slider.value)
+            W_df, H_motifs, grid, r2 = cet.fit_true_nmf_mcr_als(
+                P_sub, Y_sub, n_components=R, mask_range=roi,
+                alpha_W=l2, rows_are_traces=self.rows_are_traces
+            )
+            centers = grid[np.argmax(H_motifs, axis=1)]
+            def _motif_phi(t_eval: np.ndarray) -> np.ndarray:
+                t_eval = np.asarray(t_eval, dtype=float).ravel()
+                return np.column_stack([np.interp(t_eval, grid, H_motifs[k], left=0.0, right=0.0) for k in range(H_motifs.shape[0])])
+            self.H_motifs = H_motifs
+            self.motif_grid = grid
+            return W_df, _motif_phi, centers, f"True NMF / MCR-ALS (R={W_df.shape[1]}, R^2={r2:.3f})"
+        elif mode.startswith("Adaptive Consensus"):
+            H_df, Phi, centers, _sigmas = cet.fit_consensus_emg_dictionary(
+                P_sub, Y_sub,
+                max_peaks=int(self.max_peaks_input.value),
+                prominence_snr=float(self.prom_snr_input.value),
+                mask_range=roi, l2=l2, rows_are_traces=self.rows_are_traces
+            )
+            self.H_motifs = None
+            self.motif_grid = None
+            return H_df, Phi, centers, f"Adaptive Consensus Peak Dictionary ({H_df.shape[1]} peaks)"
+        else:
+            K = int(self.k_slider.value)
+            H_df, Phi, centers, pseudo_used_df = cet.fit_continuous_basis_loadings_from_dataframes(
+                P_sub, Y_sub, K=K, l2=l2, rows_are_traces=self.rows_are_traces, mask_range=roi
+            )
+            self.pseudo_used_df = pseudo_used_df
+            self.H_motifs = None
+            self.motif_grid = None
+            return H_df, Phi, centers, f"Fixed Gaussian NNLS (K={K}, L2={l2})"
+
+    def _build_motifs_plot(self):
+        if self.H_motifs is None or self.motif_grid is None or self.H_df is None:
+            self.motifs_pane.visible = False
+            return
+        import common_plot
+        R = self.H_motifs.shape[0]
+        pal = common_plot._palette(R)
+        p = bokeh.plotting.figure(
+            height=340, sizing_mode="stretch_width",
+            title="Learned NMF / MCR-ALS Spectral Motifs (H)",
+            x_axis_label="Pseudotime", y_axis_label="Motif Intensity (L2-normalized)",
+            tools="pan,wheel_zoom,box_zoom,reset,save,hover",
+        )
+        for k in range(R):
+            lbl = str(self.H_df.columns[k])
+            p.line(self.motif_grid, self.H_motifs[k], line_width=2, color=pal[k % len(pal)], alpha=0.9, legend_label=lbl)
+        if p.legend:
+            p.legend.click_policy = "hide"
+            p.add_layout(p.legend[0], "right")
+        self.motifs_pane.object = p
+        self.motifs_pane.visible = True
+        self.last_motifs_fig = p
+
     def _on_preview(self, _=None):
         if self.pseudotimes_df is None or self.norm_df is None or self.sample_select.value is None:
             self.status.object = warn("Provide NMF input first.")
             return
         try:
             import CEtools as cet
-            
+
             exclude = self.exclude_group.value
             keep = [s for s in self.samples if s not in exclude]
             if not keep:
                 self.status.object = warn("No samples selected!")
                 return
-            
+
             if self.rows_are_traces:
                 P_sub = self.pseudotimes_df.loc[keep]
                 Y_sub = self.norm_df.loc[keep]
@@ -243,11 +332,7 @@ class NMFController:
                 P_sub = self.pseudotimes_df[keep]
                 Y_sub = self.norm_df[keep]
 
-            K = int(self.k_slider.value); l2 = float(self.l2_input.value)
-            H_df, Phi, centers, pseudo_used_df = cet.fit_continuous_basis_loadings_from_dataframes(
-                P_sub, Y_sub, K=K, l2=l2, rows_are_traces=self.rows_are_traces,
-                mask_range=(self.roi_lo.value, self.roi_hi.value)
-            )
+            H_df, Phi, centers, desc_str = self._run_decomposition(P_sub, Y_sub)
             fig = cet.plot_reconstruction_overlays_bokeh(
                 str(self.sample_select.value), H_df, Phi,
                 pseudotimes_df=P_sub, norm_df=Y_sub,
@@ -262,7 +347,7 @@ class NMFController:
             from common_plot import apply_export_prefix_to_pane
             prefix = getattr(self, "export_prefix", "CE_analysis")
             apply_export_prefix_to_pane(self.recon_pane, prefix)
-            self.status.object = ok("Preview updated.")
+            self.status.object = ok(f"Preview updated ({desc_str}).")
         except Exception as e:
             self.recon_pane.object = None
             self.last_recon_fig = None
@@ -274,13 +359,13 @@ class NMFController:
             return
         try:
             import CEtools as cet
-            
+
             exclude = self.exclude_group.value
             keep = [s for s in self.samples if s not in exclude]
             if not keep:
                 self.status.object = warn("No samples selected!")
                 return
-            
+
             if self.rows_are_traces:
                 P_sub = self.pseudotimes_df.loc[keep]
                 Y_sub = self.norm_df.loc[keep]
@@ -288,17 +373,18 @@ class NMFController:
                 P_sub = self.pseudotimes_df[keep]
                 Y_sub = self.norm_df[keep]
 
-            K = int(self.k_slider.value); l2 = float(self.l2_input.value)
-            H_df, Phi, centers, pseudo_used_df = cet.fit_continuous_basis_loadings_from_dataframes(
-                P_sub, Y_sub, K=K, l2=l2, rows_are_traces=self.rows_are_traces,
-                mask_range=(self.roi_lo.value, self.roi_hi.value)
-            )
-            self.H_df, self.Phi, self.centers, self.pseudo_used_df = H_df, Phi, centers, pseudo_used_df
+            H_df, Phi, centers, desc_str = self._run_decomposition(P_sub, Y_sub)
+            self.H_df, self.Phi, self.centers = H_df, Phi, centers
+
+            if self.H_motifs is not None:
+                self._build_motifs_plot()
+            else:
+                self.motifs_pane.visible = False
 
             from common_plot import get_continuous_palette
             cmap = get_continuous_palette(256)
             try:
-                _, _, _, fig = cet.plot_loadings_heatmap_clustered_bokeh(H_df, centers=centers, title="NMF loadings (clustered rows)", cmap=cmap)
+                _, _, _, fig = cet.plot_loadings_heatmap_clustered_bokeh(H_df, centers=centers, title=f"Loadings heatmap — {desc_str}", cmap=cmap)
             except Exception:
                 fig, _ = cet.plot_loadings_heatmap_bokeh(H_df, cmap=cmap)
             try: fig.toolbar.active_scroll = None
@@ -310,10 +396,10 @@ class NMFController:
             apply_export_prefix_to_pane(self.heatmap_pane, prefix)
 
             self.csv_download.disabled = False
-            self.status.object = ok("NMF loadings calculated.")
-            if self.recon_pane.object is None:
+            self.status.object = ok(f"Decomposition calculated: {desc_str}.")
+            if self.recon_pane.object is None and self.sample_select.value in H_df.index:
                 try:
-                    self._render_recon_preview()
+                    self._on_preview()
                 except Exception:
                     pass
             if callable(self.on_done):
