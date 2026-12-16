@@ -666,7 +666,8 @@ class AlignmentController:
 
             coord_axis = cet.time_to_mobility_axis(t, t_floor=t_floor) if use_mob else t
             t_max_g = float(np.max(t))
-            for s in self._samples:
+            P_cols = {}
+            for s in active_samples:
                 anchors = [xy[0] for xy in self._anchors_per_sample[s]]
                 if len(anchors) != self._N or not np.all(np.isfinite(anchors)):
                     self.status.object = warn(f"Sample {s} is missing anchors for one or more steps.")
@@ -680,12 +681,13 @@ class AlignmentController:
                 y_clean = self.input_by_sample[s]["intensity"].to_numpy(dtype=float)
                 if use_jac:
                     y_clean = cet.jacobian_area_preserve(t, y_clean, pseudo, normalize_scale=True)
-                P[s] = pseudo
+                P_cols[s] = pseudo
                 Y_cols[s] = y_clean
                 # Compute warp distortion score
                 dtau = np.gradient(pseudo)
                 med_dtau = float(np.nanmedian(np.abs(dtau))) + 1e-12
                 distortions[s] = float(np.nanmean(np.abs(dtau / med_dtau - 1.0)))
+            P = pd.DataFrame(P_cols, index=self.input_by_sample[active_samples[0]].index)
 
         self.pseudotimes_df = P.copy()
         self.aligned_Y_df = pd.DataFrame({s: Y_cols[s] for s in active_samples}, index=P.index)
@@ -877,13 +879,16 @@ class AlignmentController:
             return io.BytesIO(b"")
 
         base_time = self.input_by_sample[samples[0]]["time"].to_numpy()
-        out = pd.DataFrame({"time": base_time})
+        out_cols = {"time": base_time}
         for s in samples:
-            out[f"{s}_pt"] = self.pseudotimes_df[s].to_numpy()
+            if s not in self.pseudotimes_df.columns:
+                continue
+            out_cols[f"{s}_pt"] = self.pseudotimes_df[s].to_numpy()
             if hasattr(self, "aligned_Y_df") and self.aligned_Y_df is not None and s in self.aligned_Y_df.columns:
-                out[s] = self.aligned_Y_df[s].to_numpy()
+                out_cols[s] = self.aligned_Y_df[s].to_numpy()
             else:
-                out[s] = self.input_by_sample[s]["intensity"].to_numpy()
+                out_cols[s] = self.input_by_sample[s]["intensity"].to_numpy()
+        out = pd.DataFrame(out_cols)
 
         bio = io.BytesIO()
         out.to_csv(bio, index=False)

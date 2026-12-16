@@ -398,7 +398,7 @@ def auto_cow_align(
         # Consensus median template
         ref_y = np.median(np.vstack(list(Y_grid.values())), axis=0)
 
-    P = pd.DataFrame(index=base_df.index)
+    P_cols: Dict[str, np.ndarray] = {}
     distortions: Dict[str, float] = {}
     for nm in names:
         if ref_sample and nm == ref_sample:
@@ -411,9 +411,10 @@ def auto_cow_align(
         # Preserve negative pseudotime for excluded early-run points (< t_cut) so they stay outside [0, 1]
         tau_s = np.interp(u_s, u_grid, tau_grid)
         tau_s = np.where(u_s < 0.0, u_s, tau_s)
-        P[nm] = tau_s
+        P_cols[nm] = tau_s
         distortions[nm] = dist
 
+    P = pd.DataFrame(P_cols, index=base_df.index)
     return P, distortions
 
 
