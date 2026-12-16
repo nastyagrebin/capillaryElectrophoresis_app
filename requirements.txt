@@ -4,6 +4,8 @@ pandas
 numpy
 scipy
 scikit-learn
+matplotlib
+statsmodels
 openpyxl
 netCDF4
 colorcet

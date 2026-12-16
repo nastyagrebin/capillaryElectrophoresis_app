@@ -5,7 +5,19 @@ Interactive Bokeh/Panel app for upload → preprocess → align → NMF → alph
 
 ## Installation
 
-### Option A: Git Clone + Conda (Recommended for Easy Updates)
+### Easiest Option (macOS): One-Click Desktop App + Auto-Updater
+No Terminal commands, Anaconda, or Git required.
+
+1. Download **`Install_CEtools_macOS.command`** from this repository.
+2. **Right-click** `Install_CEtools_macOS.command` → click **Open** (macOS requires right-click → Open the first time for downloaded scripts).
+3. Wait 1–2 minutes while it automatically sets up an isolated Python 3.10 environment and creates **`CEtools.app`** on your Desktop.
+4. From then on, simply **double-click `CEtools` on your Desktop** to launch the app in your browser!
+   - Every time you open `CEtools`, it checks GitHub for updates and asks if you want to **Update & Launch** with one click.
+   - Double-clicking `CEtools` while it is already running lets you either reopen the browser tab or cleanly **Quit Server**.
+
+*(Developers: run `bash macos/build_macos_app.sh "$HOME/Desktop/CEtools.app" "$(pwd)"` to build a Desktop icon pointed at your local working directory.)*
+
+### Option A: Git Clone + Conda (Manual / Cross-Platform)
 This option uses the terminal to clone the repository. It is the best choice because you can instantly download future app updates with a single command.
 
 1. **Install Miniforge** from conda-forge (if you don't already have conda installed). Run the installer and restart your terminal.
