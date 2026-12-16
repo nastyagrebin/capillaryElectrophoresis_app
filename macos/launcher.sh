@@ -55,8 +55,8 @@ alert_error() {
     rm -f /tmp/cetools_err_btn.txt
 }
 
-# 1. Check if CEtools is already running on PORT
-if curl -fsS --max-time 2 "$URL" >/dev/null 2>&1; then
+# 1. Check if CEtools is already running on PORT (fast TCP check — does not spawn a Panel session)
+if nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1; then
     echo "CEtools is already running at $URL"
     CHOICE="$(osascript -e "button returned of (display dialog \"CEtools is already running at:\n${URL}\" with title \"CEtools\" buttons {\"Quit Server\", \"Open in Browser\"} default button \"Open in Browser\" with icon note)" 2>/dev/null || echo "Open in Browser")"
     if [[ "$CHOICE" == "Quit Server" ]]; then
@@ -245,13 +245,13 @@ SERVER_PID=$!
 echo "$SERVER_PID" > "$PID_FILE"
 echo "Launched Panel server PID=$SERVER_PID on port $PORT"
 
-# 6. Wait for server readiness, then open browser
+# 6. Wait for server TCP port readiness (does not trigger premature Panel session loads), then open browser
 READY=0
-for _ in $(seq 1 50); do
+for _ in $(seq 1 60); do
     if ! kill -0 "$SERVER_PID" 2>/dev/null; then
         break
     fi
-    if curl -fsS --max-time 1 "$URL" >/dev/null 2>&1; then
+    if nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1; then
         READY=1
         break
     fi
@@ -262,6 +262,6 @@ if [[ "$READY" -eq 1 ]]; then
     echo "Server ready at $URL — opening browser."
     open "$URL"
 else
-    alert_error "CEtools failed to start within 25 seconds."
+    alert_error "CEtools failed to start within 30 seconds."
     exit 1
 fi
