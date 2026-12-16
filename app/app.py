@@ -149,6 +149,108 @@ convert_btn = pn.widgets.Button(name="Process Files", button_type="primary", dis
 
 rename_status = pn.pane.Markdown("", sizing_mode="stretch_width")
 rename_box = pn.Column(sizing_mode="stretch_width")
+manual_rename_card = pn.Card(
+    pn.pane.Markdown("_Edit individual sample names manually if pattern renaming does not cover edge cases._", styles={"color": "#555"}),
+    rename_box,
+    title="Manual Rename (Last Resort)",
+    collapsed=True,
+    sizing_mode="stretch_width",
+)
+
+rename_pattern_input = pn.widgets.TextInput(
+    name="Filename Pattern (same syntax as Metadata Extractor)",
+    placeholder="e.g. [*]_[sample]_[*]-[YYYY]-[MM]-[DD].cdf",
+    sizing_mode="stretch_width",
+)
+rename_template_input = pn.widgets.TextInput(
+    name="New Name Template (leave blank to join captured variables)",
+    placeholder="e.g. [sample] or [batch]_[sample]",
+    sizing_mode="stretch_width",
+)
+rename_apply_btn = pn.widgets.Button(name="Apply Pattern Rename", button_type="primary")
+rename_reset_btn = pn.widgets.Button(name="Reset to Original", button_type="default")
+rename_preview_table = pn.widgets.Tabulator(pd.DataFrame(), height=160, show_index=False, sizing_mode="stretch_width", disabled=True, visible=False)
+
+def _programmatic_rename(uploads_list, names_dict, pattern_str: str, template_str: str):
+    """Apply bracket-pattern extraction (matching Metadata Extractor syntax) to rename samples."""
+    import re
+    if not uploads_list:
+        return False, "No samples uploaded.", pd.DataFrame()
+    if not pattern_str or not pattern_str.strip():
+        return False, "Please enter a filename pattern (e.g. [*]_[sample]_[*].cdf).", pd.DataFrame()
+
+    pat = re.sub(r'(?i)\.cdf$', '', pattern_str.strip())
+    pat = re.sub(r'(?i)\.csv$', '', pat)
+
+    regex_parts = []
+    variables = []
+    parts = re.split(r'(\[[^\]]+\])', pat)
+    for p in parts:
+        if p.startswith('[') and p.endswith(']'):
+            var_name = p[1:-1]
+            if var_name == '*':
+                regex_parts.append('.*?')
+            else:
+                regex_parts.append(f"(?P<{var_name}>.*?)")
+                variables.append(var_name)
+        else:
+            regex_parts.append(re.escape(p))
+
+    if not variables:
+        return False, "Pattern must include at least one named bracket variable like [sample].", pd.DataFrame()
+
+    try:
+        compiled_re = re.compile("".join(regex_parts), re.IGNORECASE)
+    except Exception as e:
+        return False, f"Invalid pattern regex: {e}", pd.DataFrame()
+
+    tmpl = template_str.strip() if template_str else ""
+    if not tmpl:
+        tmpl = "_".join(f"[{v}]" for v in variables)
+
+    preview_rows = []
+    matched_count = 0
+    for orig, _ in uploads_list:
+        base_clean = sanitize_name(orig)
+        m = compiled_re.search(base_clean)
+        if m:
+            matched_count += 1
+            gd = m.groupdict()
+            new_name = tmpl
+            for v, val in gd.items():
+                new_name = new_name.replace(f"[{v}]", str(val))
+            new_name = sanitize_name(new_name)
+            names_dict[orig] = new_name
+            preview_rows.append({"Original File": Path(orig).name, "New Name": new_name, "Matched": "Yes"})
+        else:
+            preview_rows.append({"Original File": Path(orig).name, "New Name": names_dict.get(orig, base_clean), "Matched": "No"})
+
+    return True, f"Pattern matched {matched_count}/{len(uploads_list)} files.", pd.DataFrame(preview_rows)
+
+def _on_apply_pattern_rename(_=None):
+    ok_p, msg_p, prev_df = _programmatic_rename(
+        state.uploads, state.sample_names, rename_pattern_input.value, rename_template_input.value
+    )
+    if not ok_p:
+        rename_status.object = warn(msg_p)
+        return
+    rename_preview_table.value = prev_df
+    rename_preview_table.visible = not prev_df.empty
+    _build_rename_panel()
+    names = [state.sample_names[o] for o, _ in state.uploads]
+    ok_u, msg_u = _unique_names(names)
+    rename_status.object = ok(f"{msg_p} Names are valid.") if ok_u else warn(f"{msg_p} {msg_u}")
+
+def _on_reset_pattern_rename(_=None):
+    if not state.uploads:
+        return
+    state.sample_names = {orig: sanitize_name(orig) for orig, _ in state.uploads}
+    rename_preview_table.visible = False
+    _build_rename_panel()
+    rename_status.object = ok("Reset sample names to original filenames.")
+
+rename_apply_btn.on_click(_on_apply_pattern_rename)
+rename_reset_btn.on_click(_on_reset_pattern_rename)
 
 def _unique_names(names: List[str]) -> Tuple[bool, str]:
     lower = [n.lower() for n in names]
@@ -522,12 +624,16 @@ left_col = pn.Column(
 )
 mid_col = pn.Column(
     pn.pane.Markdown("### Sample Renamer"),
-    pn.pane.Markdown("Edit each sample name (must be unique)."),
+    pn.pane.Markdown("Programmatically rename samples using bracket variables (e.g. `[*]_[sample]_[*].cdf` -> `[sample]`)."),
+    rename_pattern_input,
+    rename_template_input,
+    pn.Row(rename_apply_btn, rename_reset_btn),
     rename_status,
+    rename_preview_table,
     pn.layout.Divider(),
-    rename_box,
+    manual_rename_card,
     sizing_mode="stretch_both",
-    width=380,
+    width=400,
 )
 right_col = pn.Column(
     pn.pane.Markdown("### Metadata Extractor"),
@@ -549,6 +655,53 @@ control_convert_btn = pn.widgets.Button(name="Process Control Files", button_typ
 
 control_rename_status = pn.pane.Markdown("", sizing_mode="stretch_width")
 control_rename_box = pn.Column(sizing_mode="stretch_width")
+control_manual_rename_card = pn.Card(
+    pn.pane.Markdown("_Edit individual control names manually if pattern renaming does not cover edge cases._", styles={"color": "#555"}),
+    control_rename_box,
+    title="Manual Rename (Last Resort)",
+    collapsed=True,
+    sizing_mode="stretch_width",
+)
+
+control_rename_pattern_input = pn.widgets.TextInput(
+    name="Control Filename Pattern (same syntax as Metadata Extractor)",
+    placeholder="e.g. [*]_[control]_[*]-[YYYY]-[MM]-[DD].cdf",
+    sizing_mode="stretch_width",
+)
+control_rename_template_input = pn.widgets.TextInput(
+    name="New Name Template (leave blank to join captured variables)",
+    placeholder="e.g. [control] or [control]_[YYYY][MM][DD]",
+    sizing_mode="stretch_width",
+)
+control_rename_apply_btn = pn.widgets.Button(name="Apply Pattern Rename", button_type="primary")
+control_rename_reset_btn = pn.widgets.Button(name="Reset to Original", button_type="default")
+control_rename_preview_table = pn.widgets.Tabulator(pd.DataFrame(), height=160, show_index=False, sizing_mode="stretch_width", disabled=True, visible=False)
+
+def _on_apply_control_pattern_rename(_=None):
+    ok_p, msg_p, prev_df = _programmatic_rename(
+        state.control_uploads, state.control_sample_names,
+        control_rename_pattern_input.value, control_rename_template_input.value
+    )
+    if not ok_p:
+        control_rename_status.object = warn(msg_p)
+        return
+    control_rename_preview_table.value = prev_df
+    control_rename_preview_table.visible = not prev_df.empty
+    _build_control_rename_panel()
+    names = [state.control_sample_names[o] for o, _ in state.control_uploads]
+    ok_u, msg_u = _unique_control_names(names)
+    control_rename_status.object = ok(f"{msg_p} Names are valid.") if ok_u else warn(f"{msg_p} {msg_u}")
+
+def _on_reset_control_pattern_rename(_=None):
+    if not state.control_uploads:
+        return
+    state.control_sample_names = {orig: sanitize_name(orig) for orig, _ in state.control_uploads}
+    control_rename_preview_table.visible = False
+    _build_control_rename_panel()
+    control_rename_status.object = ok("Reset control names to original filenames.")
+
+control_rename_apply_btn.on_click(_on_apply_control_pattern_rename)
+control_rename_reset_btn.on_click(_on_reset_control_pattern_rename)
 
 def _unique_control_names(names: List[str]) -> Tuple[bool, str]:
     lower = [n.lower() for n in names]
@@ -868,12 +1021,16 @@ control_left_col = pn.Column(
 )
 control_mid_col = pn.Column(
     pn.pane.Markdown("### Control Sample Renamer"),
-    pn.pane.Markdown("Edit each control sample name (must be unique)."),
+    pn.pane.Markdown("Programmatically rename controls using bracket variables (e.g. `[*]_[control]_[*].cdf` -> `[control]`)."),
+    control_rename_pattern_input,
+    control_rename_template_input,
+    pn.Row(control_rename_apply_btn, control_rename_reset_btn),
     control_rename_status,
+    control_rename_preview_table,
     pn.layout.Divider(),
-    control_rename_box,
+    control_manual_rename_card,
     sizing_mode="stretch_both",
-    width=380,
+    width=400,
 )
 control_right_col = pn.Column(
     pn.pane.Markdown("### Control Metadata Extractor"),
@@ -1375,6 +1532,13 @@ def _on_tab_change(event):
     elif event.new == 11: # HTML Export
         html_report_ctrl.refresh_available_plots()
 
+    # Sync left-hand Help Guide sidebar to active tab
+    try:
+        if 0 <= int(event.new) < len(HELP_TAB_ORDER):
+            help_section_select.value = HELP_TAB_ORDER[int(event.new)]
+    except Exception:
+        pass
+
 TABS.param.watch(_on_tab_change, "active")
 
 global_export_prefix = pn.widgets.TextInput(name="Global Export Prefix", value="CE_analysis", width=250)
@@ -1413,15 +1577,60 @@ def _update_colormap(event):
 
 global_colormap.param.watch(_update_colormap, "value")
 
+from help_content import HELP_TEXT, TAB_ORDER as HELP_TAB_ORDER
+
+help_toggle_btn = pn.widgets.Toggle(name="Hide Guide", value=True, button_type="default", width=115, margin=(14, 10, 0, 8))
+help_section_select = pn.widgets.Select(
+    name="Guide Section (auto-follows active tab)",
+    options=HELP_TAB_ORDER,
+    value=HELP_TAB_ORDER[0],
+    sizing_mode="stretch_width",
+)
+help_md = pn.pane.Markdown(
+    HELP_TEXT.get(HELP_TAB_ORDER[0], ""),
+    sizing_mode="stretch_width",
+    styles={"font-size": "13px", "line-height": "1.5", "color": "#1e293b"},
+)
+
+def _on_help_section_change(event):
+    help_md.object = HELP_TEXT.get(event.new, "_No guide available for this section._")
+
+help_section_select.param.watch(_on_help_section_change, "value")
+
+help_sidebar = pn.Column(
+    pn.pane.Markdown("## Field Guide", margin=(0, 0, 4, 0)),
+    pn.pane.Markdown("_Plain-English reference for parameters and best-use cases._", styles={"color": "#64748b", "font-size": "12px"}, margin=(0, 0, 8, 0)),
+    help_section_select,
+    pn.layout.Divider(margin=(6, 0)),
+    pn.Column(help_md, scroll=True, max_height=760, sizing_mode="stretch_width"),
+    width=330,
+    min_width=300,
+    styles={
+        "background": "#f8fafc",
+        "border-right": "1px solid #e2e8f0",
+        "border-radius": "6px",
+        "padding": "12px 14px",
+        "margin-right": "12px",
+    },
+    visible=True,
+)
+
+def _on_help_toggle(event):
+    help_sidebar.visible = bool(event.new)
+    help_toggle_btn.name = "Hide Guide" if event.new else "Show Guide"
+
+help_toggle_btn.param.watch(_on_help_toggle, "value")
+
 HEADER = pn.pane.Markdown(f"# CEtools — Electropherogram Pipeline ({APP_VERSION})", sizing_mode="stretch_width")
-HEADER_ROW = pn.Row(HEADER, pn.Spacer(sizing_mode='stretch_width'), global_colormap, global_export_prefix, sizing_mode="stretch_width")
+HEADER_ROW = pn.Row(help_toggle_btn, HEADER, pn.Spacer(sizing_mode='stretch_width'), global_colormap, global_export_prefix, sizing_mode="stretch_width")
 
 COLORMAP_INFO = pn.pane.Markdown("""
 ***Colormap Types**: **Continuous** creates a smooth gradient (great for many samples or time-series). **Categorical** uses distinct, high-contrast colors (great for discrete groups). **Divergent** transitions between two contrasting colors. 
 Colormaps provided by [Crameri (Scientific Colour Maps)](https://www.fabiocrameri.ch/colourmaps/), [Colorcet (Glasbey)](https://colorcet.holoviz.org/), and [Bokeh](https://docs.bokeh.org/en/latest/docs/reference/palettes.html)*
 """, sizing_mode="stretch_width", margin=(0, 15, 10, 15))
 
-app = pn.Column(HEADER_ROW, COLORMAP_INFO, bridge_status, TABS, sizing_mode="stretch_width")
+MAIN_BODY = pn.Row(help_sidebar, TABS, sizing_mode="stretch_width")
+app = pn.Column(HEADER_ROW, COLORMAP_INFO, bridge_status, MAIN_BODY, sizing_mode="stretch_width")
 app.servable(title="CEtools Pipeline")
 
 if __name__ == "__main__":

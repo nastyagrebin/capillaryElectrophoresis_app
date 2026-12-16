@@ -382,6 +382,7 @@ class DiversityController:
         self.roi_hi = pn.widgets.FloatInput(name="ROI end (t)", value=1.0, step=0.01, width=160)
 
         self.asinh_toggle = pn.widgets.Checkbox(name="Use asinh transform for plots", value=True)
+        self.show_peak_plots = pn.widgets.Checkbox(name="Show peak visualization plots", value=True)
         self.svg_export = pn.widgets.Checkbox(name="SVG Export Mode (slower)", value=False)
         self.compute_btn = pn.widgets.Button(name="Compute alpha diversity", button_type="primary", disabled=True)
         self.status = pn.pane.Markdown("", sizing_mode="stretch_width")
@@ -423,8 +424,8 @@ class DiversityController:
         self.beta_run_btn = pn.widgets.Button(name="Compute 1D Wasserstein Beta Diversity", button_type="success", disabled=True)
         self.beta_run_btn.on_click(self._on_compute_beta)
         self.beta_status = pn.pane.Markdown("", sizing_mode="stretch_width")
-        self.beta_pcoa_pane = TitledPlotPane(sizing_mode="stretch_width")
-        self.beta_bary_pane = TitledPlotPane(sizing_mode="stretch_width")
+        self.beta_pcoa_pane = pn.pane.Matplotlib(None, tight=True, dpi=120, sizing_mode="stretch_width")
+        self.beta_bary_pane = pn.pane.Matplotlib(None, tight=True, dpi=120, sizing_mode="stretch_width")
         self.beta_dist_df: Optional[pd.DataFrame] = None
         self.beta_csv_download = pn.widgets.FileDownload(
             label="Download Wasserstein Distance Matrix CSV", filename="wasserstein_beta_diversity.csv",
@@ -445,7 +446,7 @@ class DiversityController:
             pn.Row(self.value_kind),
             pn.Row(self.prominence, pn.Spacer(width=12), self.prom_mode, pn.Spacer(width=12), self.distance, pn.Spacer(width=12), self.width),
             pn.Row(self.edge_smooth, pn.Spacer(width=12), self.baseline_window, pn.Spacer(width=12), self.roi_lo, pn.Spacer(width=12), self.roi_hi),
-            pn.Row(self.asinh_toggle, pn.Spacer(width=12), self.svg_export, pn.Spacer(width=12), self.compute_btn),
+            pn.Row(self.asinh_toggle, pn.Spacer(width=12), self.show_peak_plots, pn.Spacer(width=12), self.svg_export, pn.Spacer(width=12), self.compute_btn),
             self.status,
             pn.layout.Divider(),
             self.table,
@@ -636,78 +637,73 @@ class DiversityController:
             self.peaks_df = pd.DataFrame(peak_rows)
             self.peaks_download.disabled = False
 
-            # Build stacked plots
-            from bokeh.plotting import figure
-            from bokeh.models import ColumnDataSource, Band
-            from bokeh.palettes import Category10
-            
-            def _get_palette(n: int) -> List[str]:
-                base = list(Category10[10])
-                return [base[i % 10] for i in range(n)]
+            # Build stacked Matplotlib peak plots (unless disabled by user)
+            if not self.show_peak_plots.value:
+                self.plots_column.objects = [
+                    pn.pane.Markdown(
+                        "_Peak visualization is disabled. Check **Show peak visualization plots** and recompute to render individual sample peak plots._",
+                        styles={"color": "#64748b"},
+                    )
+                ]
+            else:
+                from matplotlib.figure import Figure
+                from bokeh.palettes import Category10
 
-            plots = []
-            
-            for i, (name, (x, y), peaks) in enumerate(zip(names, XY, peaks_all)):
-                y_plot = np.arcsinh(y) if use_asinh else y.copy()
-                p = figure(
-                    height=200, sizing_mode="stretch_width",
-                    x_range=(0.0, 1.0),
-                    x_axis_label="pseudotime", 
-                    y_axis_label=f"{name} (asinh)" if use_asinh else f"{name} (raw)",
-                    tools="pan,wheel_zoom,box_zoom,reset,save",
-                    output_backend="svg" if self.svg_export.value else "canvas"
-                )
-                p.line(x, y_plot, color="black", line_width=1.5)
-                
-                # Plot peaks
-                n_peaks = len(peaks)
-                palette = _get_palette(n_peaks) if n_peaks > 0 else []
-                
-                for pk_idx, pk in enumerate(peaks):
-                    # We need the x and y values from left_base to right_base
-                    lb, rb = pk.left_base, pk.right_base
-                    if lb >= rb:
-                        continue
-                        
-                    pk_left_x = x[lb]
-                    pk_right_x = x[rb]
-                    pk_center_x = pk.x
-                    
-                    color = palette[pk_idx]
-                    
-                    # Draw whisker at y=0
-                    p.segment(x0=pk_left_x, y0=0, x1=pk_right_x, y1=0, color=color, line_width=2)
-                    
-                    # Highlight the peak center at y=0
-                    p.scatter([pk_center_x], [0], color=color, size=6, marker="circle")
-                
-                p.xgrid.grid_line_color = None
-                p.ygrid.grid_line_color = None
-                plots.append(p)
-                
-            sample_cards = []
-            for name, p in zip(names, plots):
-                s_cap = pn.widgets.TextInput(placeholder="Optional caption...", value="", width=250)
-                s_btn = pn.widgets.Button(name="Send to HTML", button_type="primary", width=120)
-                s_st = pn.pane.Markdown("", margin=(5, 0, 0, 10))
-                def _make_handler(s_name=name, s_fig=p, s_c=s_cap, s_s=s_st):
-                    def _h(_=None):
-                        self._send_sample_peak_to_html(s_name, s_fig, s_c.value.strip(), s_s)
-                    return _h
-                s_btn.on_click(_make_handler())
-                ctrl_row = pn.Row(
-                    pn.pane.Markdown(f"**Sample:** `{name}`", margin=(5, 10, 0, 0)),
-                    s_cap,
-                    s_btn,
-                    s_st,
-                    sizing_mode="stretch_width"
-                )
-                sample_cards.append(pn.Column(ctrl_row, TitledPlotPane(object=p, sizing_mode="stretch_width"), margin=(0, 0, 15, 0)))
+                def _get_palette(n: int) -> List[str]:
+                    base = list(Category10[10])
+                    return [base[i % 10] for i in range(n)]
 
-            self.plots_column.objects = sample_cards
-            from common_plot import apply_export_prefix_to_pane
-            prefix = getattr(self, "export_prefix", "CE_analysis")
-            apply_export_prefix_to_pane(self.plots_column, prefix)
+                sample_cards = []
+                for name, (x, y), peaks in zip(names, XY, peaks_all):
+                    y_plot = np.arcsinh(y) if use_asinh else y.copy()
+                    fig = Figure(figsize=(10.5, 2.3), dpi=110)
+                    ax = fig.add_subplot(111)
+                    ax.set_facecolor("white")
+                    ax.plot(x, y_plot, color="black", linewidth=1.4)
+
+                    n_peaks = len(peaks)
+                    palette = _get_palette(n_peaks) if n_peaks > 0 else []
+                    for pk_idx, pk in enumerate(peaks):
+                        lb, rb = pk.left_base, pk.right_base
+                        if lb >= rb:
+                            continue
+                        color = palette[pk_idx]
+                        ax.plot([x[lb], x[rb]], [0.0, 0.0], color=color, linewidth=2.2)
+                        ax.scatter([pk.x], [0.0], color=color, s=22, zorder=4)
+
+                    ax.set_xlim(0.0, 1.0)
+                    ax.set_xlabel("pseudotime", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+                    ax.set_ylabel(
+                        f"{name} (asinh)" if use_asinh else f"{name} (raw)",
+                        fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333",
+                    )
+                    ax.grid(False)
+                    ax.tick_params(labelsize=9, colors="#333333")
+                    for spine in ax.spines.values():
+                        spine.set_color("#cccccc")
+                        spine.set_linewidth(0.8)
+
+                    s_cap = pn.widgets.TextInput(placeholder="Optional caption...", value="", width=250)
+                    s_btn = pn.widgets.Button(name="Send to HTML", button_type="primary", width=120)
+                    s_st = pn.pane.Markdown("", margin=(5, 0, 0, 10))
+                    def _make_handler(s_name=name, s_c=s_cap, s_s=s_st):
+                        def _h(_=None):
+                            b_fig = self.get_sample_peak_plot(s_name)
+                            if b_fig is not None:
+                                self._send_sample_peak_to_html(s_name, b_fig, s_c.value.strip(), s_s)
+                        return _h
+                    s_btn.on_click(_make_handler())
+                    ctrl_row = pn.Row(
+                        pn.pane.Markdown(f"**Sample:** `{name}`", margin=(5, 10, 0, 0)),
+                        s_cap,
+                        s_btn,
+                        s_st,
+                        sizing_mode="stretch_width",
+                    )
+                    mpl_pane = pn.pane.Matplotlib(fig, tight=True, dpi=110, sizing_mode="stretch_width")
+                    sample_cards.append(pn.Column(ctrl_row, mpl_pane, margin=(0, 0, 12, 0)))
+
+                self.plots_column.objects = sample_cards
             self.table_send_btn.disabled = False
 
             # Notify Viz tab to add these metrics for coloring
@@ -846,8 +842,7 @@ class DiversityController:
         try:
             import CEtools as cet
             import common_plot
-            from bokeh.plotting import figure
-            from bokeh.models import ColumnDataSource, HoverTool
+            from matplotlib.figure import Figure
 
             roi = (float(self.roi_lo.value), float(self.roi_hi.value))
             grid, X, names = cet.traces_to_common_grid(
@@ -890,52 +885,58 @@ class DiversityController:
                         f"R^2 = `{res['R2']:.3f}`, p = `{res['p_value']:.4f}`"
                     )
 
-            p_pcoa = figure(
-                height=380, sizing_mode="stretch_width",
-                title=f"1D Wasserstein (W{p_ord}) PCoA",
-                x_axis_label=f"PCo1 ({v1:.1f}%)", y_axis_label=f"PCo2 ({v2:.1f}%)",
-                tools="pan,wheel_zoom,box_zoom,reset,save,hover",
-            )
+            # Matplotlib PCoA figure (matching Bokeh font & palette conventions)
+            fig_pcoa = Figure(figsize=(6.2, 4.2), dpi=120)
+            ax1 = fig_pcoa.add_subplot(111)
+            ax1.set_facecolor("white")
             if group_labels is not None:
                 uniq = sorted(set(group_labels))
                 pal = common_plot._palette(len(uniq))
                 for idx_g, g in enumerate(uniq):
                     mask = [i for i, v in enumerate(group_labels) if v == g]
-                    src = ColumnDataSource(dict(
-                        x=coords[mask, 0], y=coords[mask, 1],
-                        sample=[names[i] for i in mask], group=[g] * len(mask)
-                    ))
-                    p_pcoa.circle("x", "y", size=9, alpha=0.85, color=pal[idx_g % len(pal)], source=src, legend_label=str(g)[:15])
-                p_pcoa.legend.click_policy = "hide"
-                p_pcoa.add_layout(p_pcoa.legend[0], "right")
-                p_pcoa.hover.tooltips = [("Sample", "@sample"), ("Group", "@group"), ("PCo1", "@x{0.000}"), ("PCo2", "@y{0.000}")]
+                    ax1.scatter(
+                        coords[mask, 0], coords[mask, 1],
+                        s=55, alpha=0.85, color=pal[idx_g % len(pal)],
+                        edgecolors="#1e293b", linewidths=0.5, label=str(g)[:15],
+                    )
+                ax1.legend(frameon=False, fontsize=8.5, loc="best")
             else:
-                src = ColumnDataSource(dict(x=coords[:, 0], y=coords[:, 1], sample=names))
-                p_pcoa.circle("x", "y", size=9, alpha=0.85, color="#2563eb", source=src)
-                p_pcoa.hover.tooltips = [("Sample", "@sample"), ("PCo1", "@x{0.000}"), ("PCo2", "@y{0.000}")]
-            self.beta_pcoa_pane.object = p_pcoa
+                ax1.scatter(coords[:, 0], coords[:, 1], s=55, alpha=0.85, color="#2563eb", edgecolors="#1e293b", linewidths=0.5)
+            ax1.set_title(f"1D Wasserstein (W{p_ord}) PCoA", fontsize=11, fontweight="bold", fontfamily="sans-serif", color="#333333")
+            ax1.set_xlabel(f"PCo1 ({v1:.1f}%)", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+            ax1.set_ylabel(f"PCo2 ({v2:.1f}%)", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+            ax1.grid(False)
+            ax1.tick_params(labelsize=9, colors="#333333")
+            for spine in ax1.spines.values():
+                spine.set_color("#cccccc")
+                spine.set_linewidth(0.8)
+            self.beta_pcoa_pane.object = fig_pcoa
 
-            # Wasserstein Barycenters plot
-            p_bary = figure(
-                height=380, sizing_mode="stretch_width",
-                title="Wasserstein Barycenters (Sharp Group-Average Electropherograms)",
-                x_axis_label="Pseudotime", y_axis_label="Intensity",
-                tools="pan,wheel_zoom,box_zoom,reset,save,hover",
-            )
+            # Matplotlib Wasserstein Barycenters figure
+            fig_bary = Figure(figsize=(6.2, 4.2), dpi=120)
+            ax2 = fig_bary.add_subplot(111)
+            ax2.set_facecolor("white")
             if group_labels is not None:
                 uniq = [g for g in sorted(set(group_labels)) if g != "NA"]
                 pal = common_plot._palette(max(1, len(uniq)))
                 for idx_g, g in enumerate(uniq):
                     mask = [i for i, v in enumerate(group_labels) if v == g]
                     bary = cet.wasserstein_barycenter_1d(grid, X[mask])
-                    p_bary.line(grid, bary, line_width=2.5, color=pal[idx_g % len(pal)], alpha=0.9, legend_label=f"{g} (n={len(mask)})")
-                if p_bary.legend:
-                    p_bary.legend.click_policy = "hide"
-                    p_bary.add_layout(p_bary.legend[0], "right")
+                    ax2.plot(grid, bary, linewidth=2.0, color=pal[idx_g % len(pal)], alpha=0.9, label=f"{g} (n={len(mask)})")
+                ax2.legend(frameon=False, fontsize=8.5, loc="best")
             else:
                 bary_all = cet.wasserstein_barycenter_1d(grid, X)
-                p_bary.line(grid, bary_all, line_width=2.5, color="#1e293b", legend_label=f"All samples (n={len(names)})")
-            self.beta_bary_pane.object = p_bary
+                ax2.plot(grid, bary_all, linewidth=2.0, color="#1e293b", label=f"All samples (n={len(names)})")
+                ax2.legend(frameon=False, fontsize=8.5, loc="best")
+            ax2.set_title("Wasserstein Barycenters (Group Averages)", fontsize=11, fontweight="bold", fontfamily="sans-serif", color="#333333")
+            ax2.set_xlabel("pseudotime", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+            ax2.set_ylabel("intensity", fontsize=10, fontstyle="italic", fontfamily="sans-serif", color="#333333")
+            ax2.grid(False)
+            ax2.tick_params(labelsize=9, colors="#333333")
+            for spine in ax2.spines.values():
+                spine.set_color("#cccccc")
+                spine.set_linewidth(0.8)
+            self.beta_bary_pane.object = fig_bary
 
             self.beta_status.object = ok(f"Computed {len(names)}x{len(names)} W{p_ord} distance matrix & barycenters.{perm_summary}")
         except Exception as e:
