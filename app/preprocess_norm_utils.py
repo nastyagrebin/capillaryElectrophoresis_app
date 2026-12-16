@@ -52,8 +52,11 @@ class NormalizationController:
     apply_height_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Normalize by Height", button_type="warning", disabled=True))
     apply_pqn_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Normalize by PQN", button_type="primary", disabled=True))
     apply_total_area_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Normalize by Total Area (L1)", button_type="primary", disabled=True))
+    apply_all_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Apply Chosen Parameters to ALL Samples", button_type="success", disabled=True))
     skip_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Skip normalization (use input data)", button_type="danger", disabled=True))
     ce_velocity_chk: pn.widgets.Checkbox = field(default_factory=lambda: pn.widgets.Checkbox(name="Apply CE velocity area correction (I / t_m)", value=False))
+    exploratory_chk: pn.widgets.Checkbox = field(default_factory=lambda: pn.widgets.Checkbox(name="Exploratory mode (10 random samples for fast tuning)", value=True))
+    resample_btn: pn.widgets.Button = field(default_factory=lambda: pn.widgets.Button(name="Resample 10", button_type="default", width=110))
 
     export_name: pn.widgets.TextInput = field(default_factory=lambda: pn.widgets.TextInput(name="Normalized CSV filename", value="normalized.csv"))
     export_btn: pn.widgets.FileDownload = field(default_factory=lambda: pn.widgets.FileDownload(label="Export normalized CSV", filename="normalized.csv", button_type="primary", embed=False, auto=False, callback=lambda: None, disabled=True))
@@ -69,6 +72,9 @@ class NormalizationController:
     _sel_box: Optional[BoxAnnotation] = None
     _sel_state: ColumnDataSource = field(default_factory=lambda: ColumnDataSource(dict(xmin=[np.nan], xmax=[np.nan])))
     _auc_patch_by_sample: Dict[str, ColumnDataSource] = field(default_factory=dict)
+    _exploratory_keys: list = field(default_factory=list)
+    _last_chosen_method: Optional[str] = None
+    _preview_normalized: Dict[str, pd.DataFrame] = field(default_factory=dict)
 
     # Section container for app layout
     section: pn.Column = field(init=False)
@@ -80,10 +86,13 @@ class NormalizationController:
         self._render_before_fig()
 
         # Wire actions
-        self.apply_btn.on_click(lambda _: self._normalize(method="area"))
-        self.apply_height_btn.on_click(lambda _: self._normalize(method="height"))
-        self.apply_pqn_btn.on_click(lambda _: self._normalize_global(method="pqn"))
-        self.apply_total_area_btn.on_click(lambda _: self._normalize_global(method="total_area"))
+        self.apply_btn.on_click(lambda _: self._run_norm_action(method="area"))
+        self.apply_height_btn.on_click(lambda _: self._run_norm_action(method="height"))
+        self.apply_pqn_btn.on_click(lambda _: self._run_norm_action(method="pqn"))
+        self.apply_total_area_btn.on_click(lambda _: self._run_norm_action(method="total_area"))
+        self.apply_all_btn.on_click(lambda _: self._apply_to_all_samples())
+        self.resample_btn.on_click(self._on_resample_exploratory)
+        self.exploratory_chk.param.watch(self._on_exploratory_toggle, "value")
         self.skip_btn.on_click(self._on_skip)
         self.export_btn.callback = self._export_bytes
         self.preproc_offset.param.watch(self._on_params_changed, "value")
@@ -94,7 +103,8 @@ class NormalizationController:
         # Top-level section
         self.section = pn.Column(
             pn.pane.Markdown("### Normalization (Internal Standard Peak, PQN, or Total Area)"),
-            pn.Row(self.preproc_offset, self.asinh_toggle, self.ce_velocity_chk),
+            pn.Row(self.exploratory_chk, self.resample_btn, pn.Spacer(width=12), self.ce_velocity_chk),
+            pn.Row(self.preproc_offset, self.asinh_toggle),
             self.before_pane,
             pn.Row(
                 self.apply_btn, pn.Spacer(width=6),
@@ -103,8 +113,10 @@ class NormalizationController:
                 self.apply_total_area_btn, pn.Spacer(width=6),
                 self.skip_btn,
             ),
+            pn.Row(self.apply_all_btn),
+            self.status,
             pn.layout.Divider(),
-            pn.pane.Markdown("**Preview of normalized curves (after Apply):**"),
+            pn.pane.Markdown("**Preview of normalized curves:**"),
             pn.Row(self.post_offset, self.post_asinh),
             self.after_pane,
             pn.Row(self.export_name, self.export_btn),
@@ -113,19 +125,47 @@ class NormalizationController:
             visible=False,  # unlocked by app once input is available
         )
 
+    def _get_active_preview_dict(self) -> Dict[str, pd.DataFrame]:
+        if not self.current_by_sample:
+            return {}
+        all_keys = list(self.current_by_sample.keys())
+        if not self.exploratory_chk.value or len(all_keys) <= 10:
+            return self.current_by_sample
+        valid = [k for k in self._exploratory_keys if k in self.current_by_sample]
+        if len(valid) != 10:
+            rng = np.random.default_rng()
+            valid = list(rng.choice(all_keys, size=10, replace=False))
+            self._exploratory_keys = valid
+        return {k: self.current_by_sample[k] for k in valid}
+
+    def _on_resample_exploratory(self, _=None):
+        if not self.current_by_sample:
+            return
+        all_keys = list(self.current_by_sample.keys())
+        if len(all_keys) > 10:
+            rng = np.random.default_rng()
+            self._exploratory_keys = list(rng.choice(all_keys, size=10, replace=False))
+        self._render_before_fig()
+        if self._last_chosen_method:
+            self._run_norm_action(self._last_chosen_method)
+
+    def _on_exploratory_toggle(self, event):
+        self._render_before_fig()
+        if self._preview_normalized or self.normalized_by_sample:
+            self._update_after_plot()
+
     def _on_params_changed(self, event):
         self._render_before_fig()
         if self.normalized_by_sample:
             self._update_after_plot()
 
     def _update_after_plot(self):
-        if not self.normalized_by_sample:
+        target = self._preview_normalized if (self.exploratory_chk.value and self._preview_normalized) else self.normalized_by_sample
+        if not target:
             return
-        ash = self.asinh_toggle.value
-        off = self.preproc_offset.value
-        t = "Normalized curves" if self.apply_btn.disabled else "Normalized curves preview" # heuristic
+        t = "Normalized curves (10-sample exploratory preview)" if (self.exploratory_chk.value and len(self.current_by_sample) > 10 and target is self._preview_normalized) else "Normalized curves"
         try:
-            fig_after = plot_multi(self.normalized_by_sample, title=t, xlab="time", ylab="intensity (normalized)", offset=self.post_offset.value, asinh=self.post_asinh.value, line_width=2)
+            fig_after = plot_multi(target, title=t, xlab="time", ylab="intensity (normalized)", offset=self.post_offset.value, asinh=self.post_asinh.value, line_width=2)
             self.after_pane.object = fig_after
             from common_plot import apply_export_prefix_to_pane
             prefix = getattr(self, "export_prefix", "CE_analysis")
@@ -142,14 +182,16 @@ class NormalizationController:
             self.skip_btn.disabled = True
             return
 
-        n = len(self.current_by_sample)
+        active_dict = self._get_active_preview_dict()
+        n = len(active_dict)
         colors = _palette(n)
 
         off = self.preproc_offset.value
         ash = self.asinh_toggle.value
 
+        sub_note = f" (Exploratory: {n}/{len(self.current_by_sample)} random samples)" if n < len(self.current_by_sample) else ""
         fig = bokeh.plotting.figure(
-            title="Normalization preview — Box select a region; AUC of tallest peak is filled (red)",
+            title=f"Normalization preview{sub_note} — Box select a region; AUC of tallest peak is filled (red)",
             height=400, sizing_mode="stretch_width",
             x_axis_label="time", 
             y_axis_label="fluorescence (asinh)" if ash else "fluorescence (raw)",
@@ -179,7 +221,7 @@ class NormalizationController:
         off = self.preproc_offset.value
         ash = self.asinh_toggle.value
 
-        for i, (name, df) in enumerate(self.current_by_sample.items()):
+        for i, (name, df) in enumerate(active_dict.items()):
             x = df["time"].to_numpy()
             y = df["intensity"].to_numpy()
             
@@ -317,63 +359,37 @@ class NormalizationController:
             out[nm] = pd.DataFrame({"time": t, "intensity": cet.ce_velocity_correction(t, y)})
         return out
 
-    def _normalize_global(self, method: str = "pqn"):
-        if not self.current_by_sample:
-            self.status.object = warn("No input data to normalize.")
-            return
+    def _compute_normalized_dict(self, src_dict: Dict[str, pd.DataFrame], method: str) -> Optional[Dict[str, pd.DataFrame]]:
         import CEtools as cet
-        src = self._maybe_velocity_correct(self.current_by_sample)
+        src = self._maybe_velocity_correct(src_dict)
         if method == "pqn":
             out, _ = cet.normalize_pqn(src)
-            label = "Probabilistic Quotient Normalization (PQN)"
-        else:
+            return out
+        if method == "total_area":
             out, _ = cet.normalize_total_area(src)
-            label = "Total Area (L1)"
-        self.normalized_by_sample = out
-        self._update_after_plot()
-        self.export_btn.disabled = False
-        self.export_status.object = ok("Ready to export normalized CSV.")
-        vel_note = " with CE velocity (I/t_m) correction" if self.ce_velocity_chk.value else ""
-        self.status.object = ok(f"Normalization by {label}{vel_note} applied.")
+            return out
 
-    def _normalize(self, method: str = "area"):
-        if not self.current_by_sample:
-            self.status.object = warn("No input data to normalize.")
-            return
-
-        # Read last selection x-range (same for all samples). If NaN, ask user to select.
         xmin = float(self._sel_state.data.get("xmin", [np.nan])[0])
         xmax = float(self._sel_state.data.get("xmax", [np.nan])[0])
         if not np.isfinite(xmin) or not np.isfinite(xmax):
             self.status.object = warn("Select a region with Box Select before applying peak normalization (or use PQN / Total Area).")
-            return
+            return None
         if xmax < xmin:
             xmin, xmax = xmax, xmin
 
-        src_by_sample = self._maybe_velocity_correct(self.current_by_sample)
         out: Dict[str, pd.DataFrame] = {}
-        norm_vals: Dict[str, float] = {}
-
-        for name, df in src_by_sample.items():
+        for name, df in src.items():
             x = df["time"].to_numpy(dtype=float)
             y = df["intensity"].to_numpy(dtype=float)
-
-            # Indices inside selection
             sel = (x >= xmin) & (x <= xmax)
             idx = np.where(sel)[0]
             if idx.size == 0:
-                norm_vals[name] = np.nan
                 out[name] = df.copy()
                 continue
-
-            # Apex
-            i_rel = int(np.argmax(y[idx]))
-            best = int(idx[i_rel])
-
+            best = int(idx[int(np.argmax(y[idx]))])
             if method == "height":
                 norm_val = float(y[best])
             else:
-                # Match JS preview boundary logic exactly: grow left/right while non-increasing, clamp to [xmin, xmax]
                 eps = 1e-9
                 L, R = best, best
                 while L > 0 and y[L - 1] <= y[L] + eps:
@@ -384,40 +400,72 @@ class NormalizationController:
                     L += 1
                 while R > best and x[R] > xmax:
                     R -= 1
-
                 if L >= R:
-                    norm_vals[name] = np.nan
                     out[name] = df.copy()
                     continue
-
-                # Trapezoidal AUC above baseline=0 on [L..R]
-                xi = x[L:R+1]; yi = y[L:R+1]
-                norm_val = float(np.trapz(np.clip(yi, 0, None), xi))
-            
-            norm_vals[name] = norm_val if norm_val > 0 else np.nan
-            
-            if np.isfinite(norm_vals[name]) and norm_vals[name] > 0:
-                yy = y / norm_vals[name]
-                out[name] = pd.DataFrame({"time": x, "intensity": yy})
+                norm_val = float(np.trapz(np.clip(y[L:R+1], 0, None), x[L:R+1]))
+            if np.isfinite(norm_val) and norm_val > 0:
+                out[name] = pd.DataFrame({"time": x, "intensity": y / norm_val})
             else:
                 out[name] = df.copy()
+        return out
 
+    def _run_norm_action(self, method: str):
+        if not self.current_by_sample:
+            self.status.object = warn("No input data to normalize.")
+            return
+        self._last_chosen_method = method
+        is_expl = bool(self.exploratory_chk.value) and len(self.current_by_sample) > 10
+        target_in = self._get_active_preview_dict() if is_expl else self.current_by_sample
+        out = self._compute_normalized_dict(target_in, method)
+        if out is None:
+            return
+        vel_note = " with CE velocity (I/t_m)" if self.ce_velocity_chk.value else ""
+        if is_expl:
+            self._preview_normalized = out
+            self.apply_all_btn.disabled = False
+            self._update_after_plot()
+            self.status.object = ok(
+                f"Exploratory preview ({len(out)}/{len(self.current_by_sample)} samples) normalized by **{method}**{vel_note}. "
+                "When satisfied, click **Apply Chosen Parameters to ALL Samples**."
+            )
+        else:
+            self._preview_normalized = {}
+            self.normalized_by_sample = out
+            self.apply_all_btn.disabled = False
+            self._update_after_plot()
+            self.export_btn.disabled = False
+            self.export_status.object = ok("Ready to export normalized CSV.")
+            self.status.object = ok(f"Normalization by **{method}**{vel_note} applied to all {len(out)} samples.")
+
+    def _apply_to_all_samples(self):
+        if not self.current_by_sample or not self._last_chosen_method:
+            self.status.object = warn("Choose a normalization method first.")
+            return
+        out = self._compute_normalized_dict(self.current_by_sample, self._last_chosen_method)
+        if out is None:
+            return
         self.normalized_by_sample = out
+        self._preview_normalized = {k: out[k] for k in self._exploratory_keys if k in out} if self.exploratory_chk.value else {}
         self._update_after_plot()
-
         self.export_btn.disabled = False
-        self.export_status.object = ok("Ready to export normalized CSV.")
-        method_str = "area (AUC)" if method == "area" else "height"
-        self.status.object = ok(f"Normalization by {method_str} applied. You can proceed to the next tab or export the normalized data.")
+        self.export_status.object = ok(f"Ready to export normalized CSV ({len(out)} samples).")
+        self.status.object = ok(f"Applied **{self._last_chosen_method}** normalization to ALL {len(out)} samples.")
+
+    def _normalize_global(self, method: str = "pqn"):
+        self._run_norm_action(method)
+
+    def _normalize(self, method: str = "area"):
+        self._run_norm_action(method)
 
     def _on_skip(self, _=None):
-        # Keep input dataset as current (no change)
+        # Keep input dataset as current without plotting
         self.normalized_by_sample = {k: v.copy() for k, v in self.current_by_sample.items()}
-        self._update_after_plot()
-
+        self._preview_normalized = {}
+        self.after_pane.object = None
         self.export_btn.disabled = False
         self.export_status.object = ok("You can export this dataset (no normalization applied).")
-        self.status.object = ok("Skipped normalization. Using input data.")
+        self.status.object = ok("Skipped normalization. Using input data (plotting skipped).")
 
     # ------------------------ EXPORT ------------------------
 

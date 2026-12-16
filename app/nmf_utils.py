@@ -89,8 +89,19 @@ class NMFController:
         )
         self.r_slider = pn.widgets.IntSlider(name="R (number of latent motifs)", start=2, end=30, value=8, step=1, width=220)
         self.k_slider = pn.widgets.IntSlider(name="K (number of basis)", start=20, end=500, value=250, step=5, width=220, visible=False)
-        self.max_peaks_input = pn.widgets.IntInput(name="Max Consensus Peaks", value=60, start=5, end=200, width=150, visible=False)
-        self.prom_snr_input = pn.widgets.FloatInput(name="Peak Prominence (SNR x sigma)", value=4.0, step=0.5, start=1.0, end=50.0, width=180, visible=False)
+        self.max_peaks_input = pn.widgets.IntInput(name="Max Consensus Peaks", value=80, start=5, end=250, width=150, visible=False)
+        self.prom_snr_input = pn.widgets.FloatInput(name="Peak Prominence (SNR x sigma)", value=3.0, step=0.5, start=0.5, end=50.0, width=180, visible=False)
+        self.peak_detect_mode = pn.widgets.Select(
+            name="Peak Detection Mode",
+            options={
+                "asinh + Local SNR (Best for minor peaks)": "asinh_snr",
+                "2nd-Derivative (Peaks + Shoulders)": "second_deriv",
+                "Linear Envelope SNR": "linear_snr",
+            },
+            value="asinh_snr",
+            width=250,
+            visible=False,
+        )
         self.l2_input = pn.widgets.FloatInput(name="L2 / Sparsity Penalty", value=1e-4, step=1e-4, start=0.0, width=160)
         self.roi_lo = pn.widgets.FloatInput(name="ROI start (t)", value=0.0, step=0.01, width=110)
         self.roi_hi = pn.widgets.FloatInput(name="ROI end (t)", value=1.0, step=0.01, width=110)
@@ -109,7 +120,7 @@ class NMFController:
         self.motif_grid = None
 
         # ---------- Export ----------
-        self.csv_name = pn.widgets.TextInput(name="Loadings CSV filename", value="nmf_loadings.csv", width=260)
+        self.csv_name = pn.widgets.TextInput(name="Loadings CSV filename", value="nmf_loadings.csv", width=240)
         self.csv_download = pn.widgets.FileDownload(
             label="Download loadings CSV", filename=self.csv_name.value,
             button_type="primary", embed=False, auto=False,
@@ -117,6 +128,14 @@ class NMFController:
             disabled=True
         )
         self.csv_name.param.watch(lambda e: setattr(self.csv_download, "filename", e.new or "nmf_loadings.csv"), "value")
+        self.basis_info = None
+        self.basis_json_download = pn.widgets.FileDownload(
+            label="Download Basis/Motifs JSON (for reconstruction)",
+            filename="nmf_basis_info.json",
+            button_type="default", embed=False, auto=False,
+            callback=self._basis_json_bytes,
+            disabled=True,
+        )
 
         # ---------- Optional CSV UI ----------
         self.aligned_file = pn.widgets.FileInput(accept=".csv", multiple=False)
@@ -142,7 +161,7 @@ class NMFController:
             *csv_block,
             pn.pane.Markdown("### Sample Management"),
             pn.Column(pn.pane.Markdown("Check samples to **exclude** from NMF:"), self.exclude_group, sizing_mode="stretch_width", styles={'background': '#f9f9f9', 'padding': '10px', 'border-radius': '5px'}),
-            pn.Row(self.decomp_mode, pn.Spacer(width=10), self.r_slider, self.k_slider, self.max_peaks_input, self.prom_snr_input),
+            pn.Row(self.decomp_mode, pn.Spacer(width=10), self.r_slider, self.k_slider, self.peak_detect_mode, self.max_peaks_input, self.prom_snr_input),
             pn.Row(self.l2_input, pn.Spacer(width=10), self.roi_lo, pn.Spacer(width=10), self.roi_hi, pn.Spacer(width=10), self.sample_select, pn.Spacer(width=10), self.asinh_toggle),
             pn.Row(self.preview_btn, pn.Spacer(width=12), self.calc_btn),
             self.recon_pane,
@@ -150,7 +169,7 @@ class NMFController:
             pn.layout.Divider(),
             pn.pane.Markdown("### Decomposition loadings heatmap"),
             self.heatmap_pane,
-            pn.Row(self.csv_name, pn.Spacer(width=10), self.csv_download),
+            pn.Row(self.csv_name, pn.Spacer(width=10), self.csv_download, pn.Spacer(width=10), self.basis_json_download),
             self.status,
             sizing_mode="stretch_width",
             visible=True,
@@ -174,6 +193,7 @@ class NMFController:
         self.k_slider.visible = m.startswith("Fixed Gaussian")
         self.max_peaks_input.visible = m.startswith("Adaptive Consensus")
         self.prom_snr_input.visible = m.startswith("Adaptive Consensus")
+        self.peak_detect_mode.visible = m.startswith("Adaptive Consensus")
         self.motifs_pane.visible = m.startswith("True Low-Rank") and (self.H_motifs is not None)
 
     # ---------- External API ----------
@@ -268,16 +288,32 @@ class NMFController:
                 return np.column_stack([np.interp(t_eval, grid, H_motifs[k], left=0.0, right=0.0) for k in range(H_motifs.shape[0])])
             self.H_motifs = H_motifs
             self.motif_grid = grid
+            self.basis_info = {
+                "mode": "true_nmf",
+                "roi": [float(roi[0]), float(roi[1])],
+                "grid": grid.tolist(),
+                "H_motifs": H_motifs.tolist(),
+                "centers": centers.tolist(),
+                "columns": list(W_df.columns.astype(str)),
+            }
             return W_df, _motif_phi, centers, f"True NMF / MCR-ALS (R={W_df.shape[1]}, R^2={r2:.3f})"
         elif mode.startswith("Adaptive Consensus"):
-            H_df, Phi, centers, _sigmas = cet.fit_consensus_emg_dictionary(
+            H_df, Phi, centers, sigmas = cet.fit_consensus_emg_dictionary(
                 P_sub, Y_sub,
                 max_peaks=int(self.max_peaks_input.value),
                 prominence_snr=float(self.prom_snr_input.value),
+                detection_mode=str(self.peak_detect_mode.value),
                 mask_range=roi, l2=l2, rows_are_traces=self.rows_are_traces
             )
             self.H_motifs = None
             self.motif_grid = None
+            self.basis_info = {
+                "mode": "consensus_peaks",
+                "roi": [float(roi[0]), float(roi[1])],
+                "centers": centers.tolist(),
+                "sigmas": sigmas.tolist(),
+                "columns": list(H_df.columns.astype(str)),
+            }
             return H_df, Phi, centers, f"Adaptive Consensus Peak Dictionary ({H_df.shape[1]} peaks)"
         else:
             K = int(self.k_slider.value)
@@ -287,6 +323,12 @@ class NMFController:
             self.pseudo_used_df = pseudo_used_df
             self.H_motifs = None
             self.motif_grid = None
+            self.basis_info = {
+                "mode": "fixed_nnls",
+                "roi": [float(roi[0]), float(roi[1])],
+                "centers": centers.tolist(),
+                "columns": list(H_df.columns.astype(str)),
+            }
             return H_df, Phi, centers, f"Fixed Gaussian NNLS (K={K}, L2={l2})"
 
     def _build_motifs_plot(self):
@@ -396,6 +438,7 @@ class NMFController:
             apply_export_prefix_to_pane(self.heatmap_pane, prefix)
 
             self.csv_download.disabled = False
+            self.basis_json_download.disabled = (self.basis_info is None)
             self.status.object = ok(f"Decomposition calculated: {desc_str}.")
             if self.recon_pane.object is None and self.sample_select.value in H_df.index:
                 try:
@@ -415,6 +458,12 @@ class NMFController:
         if self.H_df is None or self.H_df.empty:
             return io.BytesIO(b"")
         bio = io.BytesIO(); self.H_df.to_csv(bio); bio.seek(0); return bio
+
+    def _basis_json_bytes(self):
+        if not self.basis_info:
+            return io.BytesIO(b"")
+        import json
+        return io.BytesIO(json.dumps(self.basis_info).encode("utf-8"))
 
 # ---------- Public builder ----------
 def build_nmf_section() -> Tuple[pn.Column, NMFController]:

@@ -1203,9 +1203,11 @@ def _unlock_viz_after_nmf(H_df: pd.DataFrame, centers: Optional[np.ndarray] = No
     except Exception:
         pass
         
-    # NMF Meta Dashboard gets H
+    # NMF Meta Dashboard gets H, exact ROI, and basis_info for lossless reconstruction
     try:
-        nmf_meta_ctrl.set_H(H_df, centers)
+        roi_rng = (float(nmf_ctrl.roi_lo.value), float(nmf_ctrl.roi_hi.value))
+        b_info = getattr(nmf_ctrl, "basis_info", None)
+        nmf_meta_ctrl.set_H(H_df, centers, roi_range=roi_rng, basis_info=b_info)
         nmf_meta_section.visible = True
     except Exception:
         pass
@@ -1325,10 +1327,12 @@ _wire_baseline_skip()
 
 def _wire_norm_apply_skip():
     def _apply(event=None):
+        # In exploratory mode (>10 samples), only bridge to Alignment when full dataset is normalized
         out = getattr(norm_ctrl, "normalized_by_sample", None) or getattr(norm_ctrl, "output_by_sample", None)
-        if not out: norm_ctrl.status.object = warn("Generate a normalization preview first."); return
+        if not out or len(out) < len(norm_ctrl.current_by_sample):
+            return
         state.current_by_sample = {k: v.copy() for k, v in out.items()}
-        norm_ctrl.status.object = ok("Normalized data applied. Later tabs will use normalized traces.")
+        norm_ctrl.status.object = ok(f"Normalized data applied to all {len(out)} samples. Alignment updated.")
         
         # Log norm parameters
         try:
@@ -1337,7 +1341,7 @@ def _wire_norm_apply_skip():
         except Exception:
             xmin, xmax = "Unknown", "Unknown"
             
-        method = "Area" if (event and event.obj.name == "Normalize by Area") else ("Height" if (event and event.obj.name == "Normalize by Height") else "Applied")
+        method = getattr(norm_ctrl, "_last_chosen_method", None) or "Applied"
             
         state.session_log["Preprocessing: Normalization"] = {
             "Status": method,
@@ -1352,6 +1356,7 @@ def _wire_norm_apply_skip():
     norm_ctrl.apply_height_btn.on_click(_apply)
     norm_ctrl.apply_pqn_btn.on_click(_apply)
     norm_ctrl.apply_total_area_btn.on_click(_apply)
+    norm_ctrl.apply_all_btn.on_click(_apply)
 
     def _skip(_=None):
         norm_ctrl.status.object = ok("Skipped normalization. Current dataset unchanged.")

@@ -84,6 +84,7 @@ class BaselineController:
     median_window: pn.widgets.IntInput = field(default_factory=lambda: pn.widgets.IntInput(name="Median Window (pts)", value=501, step=50, start=11, end=5001, width=150, visible=False))
     baseline_start: pn.widgets.FloatInput = field(default_factory=lambda: pn.widgets.FloatInput(name="Baseline Start (min)", value=0.0, width=150, visible=False))
     baseline_end: pn.widgets.FloatInput   = field(default_factory=lambda: pn.widgets.FloatInput(name="Baseline End (min)", value=0.0, width=150, visible=False))
+    clip_negatives: pn.widgets.Checkbox   = field(default_factory=lambda: pn.widgets.Checkbox(name="Zero out negative values after subtraction", value=True))
     preproc_offset: pn.widgets.FloatSlider = field(default_factory=lambda: pn.widgets.FloatSlider(name="Vertical offset", start=0.0, end=10.0, step=0.5, value=0.0, sizing_mode="stretch_width"))
     asinh_toggle: pn.widgets.Checkbox = field(default_factory=lambda: pn.widgets.Checkbox(name="Use asinh transform", value=True))
 
@@ -123,7 +124,7 @@ class BaselineController:
                 styles={"color": "#555"},
                 sizing_mode="stretch_width",
             ),
-            pn.Row(self.preproc_offset, self.asinh_toggle),
+            pn.Row(self.preproc_offset, self.asinh_toggle, self.clip_negatives),
             pn.Row(self.before_pane, pn.Spacer(width=12), self.after_pane, sizing_mode="stretch_width"),
             pn.Row(self.apply_btn, pn.Spacer(width=8), self.skip_btn),
             pn.Row(self.export_name, self.export_btn),
@@ -189,6 +190,8 @@ class BaselineController:
                 z = y - bg
             else:
                 z = _subtract_fixed_range_baseline(t, y, t_start, t_end)
+            if self.clip_negatives.value:
+                z = np.maximum(z, 0.0)
             out[nm] = pd.DataFrame({"time": t, "intensity": z})
         self.output_by_sample = out
 
@@ -218,18 +221,17 @@ class BaselineController:
         # leave self.output_by_sample as the stage output; app will pick it up
 
     def _on_skip(self, _=None):
-        # pass-through
+        # pass-through without plotting
         if not self.input_by_sample:
             self.status.object = warn("No input data to skip.")
             return
         self.output_by_sample = {k: v.copy() for k, v in self.input_by_sample.items()}
-        p_before, p_after = self._build_linked_pair(self.input_by_sample, self.output_by_sample)
-        self.before_pane.object = p_before
-        self.after_pane.object = p_after
+        self.before_pane.object = None
+        self.after_pane.object = None
         self.apply_btn.disabled = False
         self.export_btn.disabled = False
         self.export_status.object = ok("You can export this dataset (no baseline subtraction applied).")
-        self.status.object = ok("Skipped baseline subtraction. Using input data.")
+        self.status.object = ok("Skipped baseline subtraction. Using input data (plotting skipped).")
 
     # --- export ---
     def _export_bytes(self):

@@ -70,8 +70,9 @@ class AlignmentController:
         self.reference_sample = pn.widgets.Select(name="Reference Sample", options=[], disabled=True)
         self.use_mobility_chk = pn.widgets.Checkbox(name="Align in Mobility Space (1/t_m)", value=True)
         self.jacobian_preserve_chk = pn.widgets.Checkbox(name="Preserve Peak Area under Warp (Jacobian |dt/dtau|)", value=True)
+        self.exclude_early_min = pn.widgets.FloatInput(name="Exclude early run (min)", value=2.0, start=0.0, step=0.5, width=165)
         self.cow_segments = pn.widgets.IntInput(name="COW Segments", value=20, start=5, end=60, width=130, visible=False)
-        self.cow_slack = pn.widgets.IntInput(name="COW Max Slack", value=5, start=1, end=20, width=130, visible=False)
+        self.cow_slack = pn.widgets.IntInput(name="COW Max Slack", value=2, start=1, end=20, width=130, visible=False)
         self.distortion_md = pn.pane.Markdown("", sizing_mode="stretch_width")
         
         self.offset_slider = pn.widgets.FloatSlider(name="Vertical offset (picking)", start=0.0, end=10.0, step=0.5, value=0.0, sizing_mode="stretch_width")
@@ -152,7 +153,7 @@ class AlignmentController:
             pn.layout.Divider(),
             pn.pane.Markdown("### 3b) Alignment Strategy"),
             self.align_mode,
-            pn.Row(self.use_mobility_chk, self.jacobian_preserve_chk),
+            pn.Row(self.use_mobility_chk, self.jacobian_preserve_chk, self.exclude_early_min),
             pn.Row(self.targets_input, self.reference_sample, self.cow_segments, self.cow_slack),
             pn.Row(self.finalize_btn),
             self.distortion_md,
@@ -529,12 +530,14 @@ class AlignmentController:
 
         if mode == "Auto Elastic (COW)":
             ref_s = self.reference_sample.value if self.reference_sample.value in self._samples else None
+            excl_min = float(self.exclude_early_min.value or 0.0)
             P_cow, distortions = cet.auto_cow_align(
                 self.input_by_sample,
                 ref_sample=ref_s,
                 n_segments=int(self.cow_segments.value),
                 max_slack=int(self.cow_slack.value),
                 use_mobility=use_mob,
+                exclude_early_min=excl_min,
             )
             P = P_cow.copy()
             for s in self._samples:
@@ -546,6 +549,9 @@ class AlignmentController:
             if self._N < 2:
                 self.status.object = warn("Start and finish anchor selection first (or switch to Auto Elastic (COW)).")
                 return
+
+            excl_min = float(self.exclude_early_min.value or 0.0)
+            t_floor = max(excl_min, 0.5) if np.max(t) > max(excl_min, 0.5) else max(float(np.min(t[t > 1e-6])), 0.1)
 
             if mode == "Manual Targets":
                 targets = self._parse_targets(self.targets_input.value, self._N)
@@ -562,8 +568,7 @@ class AlignmentController:
                     self.status.object = warn(f"Reference sample '{ref}' is missing anchors.")
                     return
                 if use_mob:
-                    t_min_g = float(np.min(t[t > 1e-6])) if np.any(t > 1e-6) else 1e-6
-                    raw_coord = 1.0 / t_min_g - 1.0 / np.clip(raw_targets, t_min_g, None)
+                    raw_coord = 1.0 / t_floor - 1.0 / np.clip(raw_targets, t_floor, None)
                 else:
                     raw_coord = raw_targets
                 c_min, c_max = raw_coord[0], raw_coord[-1]
@@ -572,7 +577,8 @@ class AlignmentController:
                     return
                 targets = ((raw_coord - c_min) / (c_max - c_min)).tolist()
 
-            coord_axis = cet.time_to_mobility_axis(t) if use_mob else t
+            coord_axis = cet.time_to_mobility_axis(t, t_floor=t_floor) if use_mob else t
+            t_max_g = float(np.max(t))
             for s in self._samples:
                 anchors = [xy[0] for xy in self._anchors_per_sample[s]]
                 if len(anchors) != self._N or not np.all(np.isfinite(anchors)):
@@ -580,9 +586,7 @@ class AlignmentController:
                     return
                 if use_mob:
                     a_arr = np.asarray(anchors, dtype=float)
-                    pos = t[t > 1e-6]
-                    t_min_g, t_max_g = float(np.min(pos)), float(np.max(pos))
-                    a_coord = (1.0 / t_min_g - 1.0 / np.clip(a_arr, t_min_g, None)) / max(1e-12, 1.0 / t_min_g - 1.0 / t_max_g)
+                    a_coord = (1.0 / t_floor - 1.0 / np.clip(a_arr, t_floor, None)) / max(1e-12, 1.0 / t_floor - 1.0 / t_max_g)
                 else:
                     a_coord = anchors
                 pseudo = cet.pseudotime_transform(coord_axis, a_coord, targets=targets, clamp=False)
@@ -676,15 +680,19 @@ class AlignmentController:
             tools="pan,box_zoom,reset,save,hover",
         )
 
-        fig.hover.tooltips = [("pt","$x{0.000}"), ("y","$y{0.000}")]
+        fig.hover.tooltips = [("sample", "@sample"), ("pt", "$x{0.000}"), ("y", "$y{0.000}")]
 
         for i, s in enumerate(samples_to_plot):
             pseudo = self.pseudotimes_df[s].to_numpy()
-            y      = self.input_by_sample[s]["intensity"].to_numpy()
+            if hasattr(self, "aligned_Y_df") and self.aligned_Y_df is not None and s in self.aligned_Y_df.columns:
+                y = self.aligned_Y_df[s].to_numpy().copy()
+            else:
+                y = self.input_by_sample[s]["intensity"].to_numpy().copy()
             if ash: y = np.arcsinh(y)
             y = y - i * off
             color = self._colors[self._samples.index(s) % len(self._colors)]
-            fig.line(x=pseudo, y=y, color=color, line_width=2, alpha=0.9, legend_label=str(s)[:12])
+            src = bokeh.models.ColumnDataSource(dict(x=pseudo, y=y, sample=[str(s)] * len(pseudo)))
+            fig.line(x="x", y="y", source=src, color=color, line_width=2, alpha=0.9, legend_label=str(s)[:12])
 
         if fig.legend:
             leg = fig.legend[0]

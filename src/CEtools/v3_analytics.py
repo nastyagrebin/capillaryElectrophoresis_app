@@ -113,20 +113,25 @@ def ce_velocity_correction(t: np.ndarray, y: np.ndarray) -> np.ndarray:
     return y * (t_ref / t_safe)
 
 
-def time_to_mobility_axis(t: np.ndarray) -> np.ndarray:
+def time_to_mobility_axis(t: np.ndarray, t_floor: Optional[float] = None) -> np.ndarray:
     """
     Map migration time t_m > 0 to a strictly increasing effective-mobility-linear
     coordinate u = (1/t_min - 1/t) / (1/t_min - 1/t_max) in [0, 1].
     EOF drift (additive in mobility 1/t) becomes a linear translation in u.
+
+    IMPORTANT: Guards against the t -> 0 singularity! If t starts near 0 (e.g. 0.008 min),
+    1/t_min blows up and crushes the entire electropherogram into [0.99, 1.0].
+    We enforce t_min >= t_floor (default max(min_positive_t, 0.5 min)).
     """
     t = np.asarray(t, dtype=float)
     pos = t[t > 1e-6]
     if pos.size < 2:
         return t.copy()
-    t_min = float(np.min(pos))
     t_max = float(np.max(pos))
+    min_guard = float(t_floor) if (t_floor is not None and t_floor > 0) else max(float(np.min(pos)), min(0.5, 0.05 * t_max))
+    t_min = max(float(np.min(pos)), min_guard)
     if t_max <= t_min:
-        return t.copy()
+        return (t - float(np.min(t))) / max(1e-12, float(np.max(t) - np.min(t)))
     t_safe = np.clip(t, t_min, None)
     u = (1.0 / t_min - 1.0 / t_safe) / (1.0 / t_min - 1.0 / t_max)
     return u
@@ -331,12 +336,15 @@ def auto_cow_align(
     by_sample: Dict[str, pd.DataFrame],
     ref_sample: Optional[str] = None,
     n_segments: int = 20,
-    max_slack: int = 5,
+    max_slack: int = 2,
     use_mobility: bool = True,
+    exclude_early_min: float = 2.0,
     grid_size: int = 600,
 ) -> Tuple[pd.DataFrame, Dict[str, float]]:
     """
     Automatic elastic alignment via COW (optionally in 1/t mobility space).
+    Excludes early instrument-jump region (t < exclude_early_min) from warping
+    so COW segments and 1/t_m mobility coordinates operate strictly on real signal.
     Returns:
       - pseudotimes_df: DataFrame (rows=original timepoints, cols=samples) in [0, 1]
       - distortion_by_sample: dict of warping distortion QC scores per sample
@@ -347,18 +355,41 @@ def auto_cow_align(
     base_df = by_sample[names[0]]
     t_orig = base_df["time"].to_numpy(dtype=float)
 
-    # Working coordinate u in [0, 1]
-    u_orig = time_to_mobility_axis(t_orig) if use_mobility else (t_orig - t_orig[0]) / max(1e-12, t_orig[-1] - t_orig[0])
+    t_cut = float(max(0.0, exclude_early_min))
+    if t_cut >= float(np.max(t_orig)):
+        t_cut = 0.0
+
+    def _to_u(t_arr: np.ndarray) -> np.ndarray:
+        mask = t_arr >= t_cut
+        t_valid = t_arr[mask] if np.sum(mask) >= 5 else t_arr
+        t_lo = float(np.min(t_valid))
+        t_hi = float(np.max(t_valid))
+        if use_mobility and t_lo > 0:
+            t_floor = max(t_lo, 0.5)
+            t_safe = np.clip(t_arr, t_floor, None)
+            u = (1.0 / t_floor - 1.0 / t_safe) / max(1e-12, (1.0 / t_floor - 1.0 / max(t_hi, t_floor + 1e-6)))
+            # Points before t_cut get mapped smoothly < 0 so they fall outside [0, 1]
+            if np.any(t_arr < t_cut):
+                slope = 1.0 / max(1e-12, t_hi - t_lo)
+                u = np.where(t_arr < t_cut, (t_arr - t_cut) * slope, u)
+            return u
+        else:
+            return (t_arr - t_lo) / max(1e-12, t_hi - t_lo)
+
     u_grid = np.linspace(0.0, 1.0, int(grid_size))
 
-    # Resample all traces (asinh-compressed for peak-shape correlation robustness)
+    # Resample all traces on [t_cut, t_max] (asinh-compressed for peak-shape correlation robustness)
     Y_grid = {}
     for nm in names:
         df = by_sample[nm]
         t_s = df["time"].to_numpy(dtype=float)
         y_s = df["intensity"].to_numpy(dtype=float)
-        u_s = time_to_mobility_axis(t_s) if use_mobility else (t_s - t_s[0]) / max(1e-12, t_s[-1] - t_s[0])
-        y_resamp = np.interp(u_grid, u_s, y_s)
+        u_s = _to_u(t_s)
+        valid = u_s >= 0.0
+        if np.sum(valid) >= 5:
+            y_resamp = np.interp(u_grid, u_s[valid], y_s[valid])
+        else:
+            y_resamp = np.interp(u_grid, u_s, y_s)
         Y_grid[nm] = np.arcsinh(np.clip(y_resamp, 0.0, None))
 
     if ref_sample and ref_sample in Y_grid:
@@ -375,10 +406,12 @@ def auto_cow_align(
             dist = 0.0
         else:
             tau_grid, dist = _cow_align_single(ref_y, Y_grid[nm], n_segments=n_segments, max_slack=max_slack)
-        # Map back to original sample timestamps
         t_s = by_sample[nm]["time"].to_numpy(dtype=float)
-        u_s = time_to_mobility_axis(t_s) if use_mobility else (t_s - t_s[0]) / max(1e-12, t_s[-1] - t_s[0])
-        P[nm] = np.interp(u_s, u_grid, tau_grid)
+        u_s = _to_u(t_s)
+        # Preserve negative pseudotime for excluded early-run points (< t_cut) so they stay outside [0, 1]
+        tau_s = np.interp(u_s, u_grid, tau_grid)
+        tau_s = np.where(u_s < 0.0, u_s, tau_s)
+        P[nm] = tau_s
         distortions[nm] = dist
 
     return P, distortions
@@ -485,8 +518,9 @@ def fit_consensus_emg_dictionary(
     pseudotimes_df: pd.DataFrame,
     norm_df: pd.DataFrame,
     *,
-    max_peaks: int = 60,
-    prominence_snr: float = 4.0,
+    max_peaks: int = 80,
+    prominence_snr: float = 3.0,
+    detection_mode: str = "asinh_snr",
     mask_range: Tuple[float, float] = (0.0, 1.0),
     grid_size: int = 600,
     l2: float = 1e-4,
@@ -494,32 +528,59 @@ def fit_consensus_emg_dictionary(
 ) -> Tuple[pd.DataFrame, callable, np.ndarray, np.ndarray]:
     """
     Adaptive Consensus Peak Dictionary with heteroscedastic peak widths:
-      1. Builds consensus max/mean envelope across all aligned samples.
-      2. Detects consensus peaks above prominence_snr * noise_floor.
-      3. Estimates each peak's local width sigma_k (capturing CE peak broadening).
-      4. Solves L2-regularized NNLS per sample onto this non-redundant dictionary.
+      - detection_mode='asinh_snr' (recommended): 98th-percentile + max envelope
+        compressed via arcsinh so minor peaks (50-100x smaller than giant peaks)
+        and subgroup-specific peaks are detected cleanly using local SNR.
+      - detection_mode='second_deriv': negative Savitzky-Golay 2nd derivative
+        on the arcsinh envelope to capture minor peaks and unresolved shoulders.
+      - detection_mode='linear_snr': linear envelope SNR detection.
     """
+    from scipy.signal import savgol_filter
+
     grid, X, names = traces_to_common_grid(
         pseudotimes_df, norm_df, mask_range=mask_range, grid_size=grid_size, rows_are_traces=rows_are_traces
     )
-    envelope = 0.5 * np.mean(X, axis=0) + 0.5 * np.percentile(X, 90, axis=0)
-    sigma_noise = estimate_noise_sigma(envelope)
-    prom = max(prominence_snr * sigma_noise, 0.005 * float(np.ptp(envelope)))
+    # High-percentile envelope preserves rare subgroup-specific peaks
+    envelope = 0.5 * np.percentile(X, 98, axis=0) + 0.5 * np.max(X, axis=0)
+    # Remove any flat floor (e.g. legacy +1.0 offset) before peak detection
+    env_floor = float(np.percentile(envelope, 5))
+    env_pos = np.clip(envelope - env_floor, 0.0, None)
 
-    peaks, props = find_peaks(envelope, prominence=prom, distance=3)
+    if detection_mode == "asinh_snr":
+        # Scale by median positive signal so asinh gives balanced compression of small vs large peaks
+        med_scale = float(np.median(env_pos[env_pos > 0])) if np.any(env_pos > 0) else 1.0
+        med_scale = max(med_scale, 1e-9)
+        sig_det = np.arcsinh(env_pos / med_scale)
+        sigma_n = estimate_noise_sigma(sig_det)
+        prom = max(prominence_snr * sigma_n, 0.015)
+        peaks, props = find_peaks(sig_det, prominence=prom, distance=3)
+    elif detection_mode == "second_deriv":
+        med_scale = float(np.median(env_pos[env_pos > 0])) if np.any(env_pos > 0) else 1.0
+        sig_asinh = np.arcsinh(env_pos / max(med_scale, 1e-9))
+        # Negative 2nd derivative peaks correspond to both isolated peaks and shoulders
+        neg_d2 = -savgol_filter(sig_asinh, window_length=11, polyorder=3, deriv=2)
+        neg_d2 = np.clip(neg_d2, 0.0, None)
+        sigma_n = estimate_noise_sigma(neg_d2)
+        prom = max(prominence_snr * sigma_n, 0.005 * float(np.ptp(neg_d2)))
+        peaks, props = find_peaks(neg_d2, prominence=prom, distance=3)
+        sig_det = sig_asinh
+    else:
+        sigma_n = estimate_noise_sigma(env_pos)
+        prom = max(prominence_snr * sigma_n, 0.0005 * float(np.ptp(env_pos)))
+        peaks, props = find_peaks(env_pos, prominence=prom, distance=3)
+        sig_det = env_pos
+
     if peaks.size == 0:
-        # Fallback to 20 uniform centers
         centers = np.linspace(grid[0], grid[-1], 20)
         sigmas = np.full_like(centers, (grid[-1] - grid[0]) / 40.0)
     else:
         if peaks.size > max_peaks:
             top = np.argsort(props["prominences"])[::-1][:max_peaks]
             peaks = np.sort(peaks[top])
-        widths_pts, _, _, _ = peak_widths(envelope, peaks, rel_height=0.5)
+        widths_pts, _, _, _ = peak_widths(sig_det, peaks, rel_height=0.5)
         dt = float(grid[1] - grid[0])
         centers = grid[peaks]
-        # Convert FWHM to Gaussian sigma (FWHM = 2.355 * sigma), enforce sensible bounds
-        sigmas = np.clip((widths_pts * dt) / 2.355, 1.5 * dt, 0.08 * (grid[-1] - grid[0]))
+        sigmas = np.clip((widths_pts * dt) / 2.355, 1.5 * dt, 0.05 * (grid[-1] - grid[0]))
 
     def Phi(t: np.ndarray) -> np.ndarray:
         t = np.asarray(t, dtype=float).ravel()

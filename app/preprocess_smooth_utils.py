@@ -20,7 +20,7 @@ class SmoothController:
         self.input_by_sample: Dict[str, pd.DataFrame] = {}
         self.smoothed_by_sample: Dict[str, pd.DataFrame] = {}
 
-        self.window = pn.widgets.IntSlider(name="Savgol window (odd)", start=5, end=101, step=2, value=21)
+        self.window = pn.widgets.IntSlider(name="Savgol window (odd)", start=5, end=101, step=2, value=11)
         self.poly = pn.widgets.IntSlider(name="Polyorder", start=2, end=5, step=1, value=3)
         self.deriv_slider = pn.widgets.IntSlider(name="Derivative order", start=0, end=3, step=1, value=0, width=200)
         self.preproc_offset = pn.widgets.FloatSlider(name="Vertical offset", start=0.0, end=10.0, step=0.5, value=0.0, sizing_mode="stretch_width")
@@ -118,7 +118,10 @@ class SmoothController:
             self.apply_btn.disabled = False
             self.export_btn.disabled = False
             self.export_status.object = ok("Smoothed data ready to export.")
-            self.status.object = ok("Smoothing preview updated.")
+            if int(self.deriv_slider.value) > 0:
+                self.status.object = warn("Smoothing preview updated (derivative mode produces signed traces — avoid zero-clipping or direct NMF).")
+            else:
+                self.status.object = ok("Smoothing preview updated.")
 
     def _export_bytes(self) -> io.BytesIO:
         if not self.smoothed_by_sample:

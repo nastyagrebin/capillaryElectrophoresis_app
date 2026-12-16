@@ -162,19 +162,12 @@ class DespikeController:
             self.status.object = "No input data to skip."
             return
         self.output_by_sample = {k: v.copy() for k, v in self.input_by_sample.items()}
-        off = self.preproc_offset.value
-
-        p_before = plot_multi(self.input_by_sample, "Before: original", offset=off)
-        p_after  = plot_multi(self.output_by_sample, "After: (skipped) using input", offset=off)
-        p_after.x_range = p_before.x_range
-        p_after.y_range = p_before.y_range
-        self.before_pane.object = p_before
-        self.after_pane.object = p_after
-
+        self.before_pane.object = None
+        self.after_pane.object = None
         self.apply_btn.disabled = False
         self.export_btn.disabled = True  # unchanged dataset
         self.export_status.object = ""
-        self.status.object = "Skipped despiking. Using input data."
+        self.status.object = "Skipped despiking. Using input data (plotting skipped)."
 
     def _export_bytes(self):
         if not self.output_by_sample:

@@ -29,6 +29,28 @@ def _bh_fdr(pvals: np.ndarray) -> np.ndarray:
     return out
 
 
+def _detect_decomp_type(basis_cols: list[str]) -> str:
+    """Detect decomposition type from loadings column headers."""
+    if not basis_cols:
+        return "fixed_nnls"
+    if all(str(c).startswith("motif_") for c in basis_cols):
+        return "true_nmf"
+    if all(str(c).startswith("peak_") for c in basis_cols):
+        return "consensus_peaks"
+    return "fixed_nnls"
+
+
+def _parse_pt_from_headers(basis_cols: list[str]) -> np.ndarray | None:
+    import re
+    pts = []
+    for c in basis_cols:
+        m = re.search(r"_pt([0-9]*\.?[0-9]+)", str(c))
+        if not m:
+            return None
+        pts.append(float(m.group(1)))
+    return np.asarray(pts, dtype=float)
+
+
 def nmf_group_importance_dashboard_stable(
     metadata_df: pd.DataFrame,
     nmf_loadings_df: pd.DataFrame,
@@ -39,6 +61,7 @@ def nmf_group_importance_dashboard_stable(
     min_group_size: int = 3,
     roi_range: tuple[float, float] = (0.0, 1.0),
     svg_export_mode: bool = False,
+    basis_info: dict | None = None,
 ) -> pn.Column:
     from scipy.stats import kruskal  # type: ignore
 
@@ -128,20 +151,62 @@ def nmf_group_importance_dashboard_stable(
     q_values_clipped = np.clip(q_values, 1e-10, 1.0)
     
     lo, hi = roi_range
+    if lo >= hi:
+        lo, hi = 0.0, 1.0
     K = len(basis_cols)
-    pseudotimes = np.linspace(lo, hi, K)
+    detected_mode = _detect_decomp_type(basis_cols)
+    info_mode = basis_info.get("mode") if isinstance(basis_info, dict) else None
+    active_mode = info_mode if (info_mode == detected_mode and basis_info is not None) else detected_mode
 
     import CEtools as cet
-    if lo < hi:
-        centers = np.linspace(lo, hi, K)
-    else:
-        centers = cet.default_gaussian_centers(K)
-    sigma = cet.heuristic_sigma_from_centers(centers)
-    Phi = cet.make_gaussian_basis(centers, sigma)
+    recon_note = ""
 
-    pt_min, pt_max = pseudotimes.min(), pseudotimes.max()
-    pt_spacing = (pt_max - pt_min) / max(1, K - 1) if K > 1 else 0.1
-    pt_margin = pt_spacing / 2
+    if active_mode == "true_nmf" and isinstance(basis_info, dict) and "H_motifs" in basis_info and "grid" in basis_info and len(basis_info["H_motifs"]) == K:
+        motif_grid = np.asarray(basis_info["grid"], dtype=float)
+        H_motifs = np.asarray(basis_info["H_motifs"], dtype=float)
+        centers = np.asarray(basis_info.get("centers", motif_grid[np.argmax(H_motifs, axis=1)]), dtype=float)
+        pseudotimes = centers
+        def Phi(t_eval: np.ndarray) -> np.ndarray:
+            t_eval = np.asarray(t_eval, dtype=float).ravel()
+            return np.column_stack([np.interp(t_eval, motif_grid, H_motifs[k], left=0.0, right=0.0) for k in range(H_motifs.shape[0])])
+        recon_note = f"_Detected **True NMF / MCR-ALS** ({K} motifs) — reconstructing from exact learned motif waveforms._"
+    elif active_mode == "consensus_peaks":
+        if isinstance(basis_info, dict) and "centers" in basis_info and "sigmas" in basis_info and len(basis_info["centers"]) == K:
+            centers = np.asarray(basis_info["centers"], dtype=float)
+            sigmas = np.asarray(basis_info["sigmas"], dtype=float)
+            recon_note = f"_Detected **Adaptive Consensus Peaks** ({K} peaks) — reconstructing from exact peak centers & widths._"
+        else:
+            parsed_pts = _parse_pt_from_headers(basis_cols)
+            centers = parsed_pts if (parsed_pts is not None and len(parsed_pts) == K) else np.linspace(lo, hi, K)
+            # Estimate sensible narrow peak widths from median spacing (capped to avoid smearing)
+            if K > 1:
+                diffs = np.diff(np.sort(centers))
+                med_d = float(np.median(diffs[diffs > 1e-6])) if np.any(diffs > 1e-6) else (hi - lo) / max(1, K)
+                sigmas = np.full(K, min(0.4 * med_d, 0.012 * (hi - lo)))
+            else:
+                sigmas = np.full(K, 0.01 * (hi - lo))
+            recon_note = f"_Detected **Adaptive Consensus Peaks** ({K} peaks from headers). Upload the Basis/Motifs JSON for exact peak widths._"
+        pseudotimes = centers
+        Phi = cet.make_gaussian_basis(centers, sigmas)
+    else:
+        parsed_pts = _parse_pt_from_headers(basis_cols)
+        if active_mode == "true_nmf":
+            centers = parsed_pts if (parsed_pts is not None and len(parsed_pts) == K) else np.linspace(lo, hi, K)
+            pseudotimes = centers
+            sigma = np.full(K, max(0.008 * (hi - lo), 1e-4))
+            Phi = cet.make_gaussian_basis(centers, sigma)
+            recon_note = "_Detected **True NMF** headers without Basis/Motifs JSON. Export & upload the Basis/Motifs JSON from the NMF tab for exact waveform reconstruction._"
+        else:
+            centers = np.linspace(lo, hi, K)
+            pseudotimes = centers
+            sigma = cet.heuristic_sigma_from_centers(centers)
+            Phi = cet.make_gaussian_basis(centers, sigma)
+            recon_note = f"_Detected **Fixed Gaussian NNLS** ({K} bases across ROI [{lo:.2f}, {hi:.2f}])._"
+
+    pt_min, pt_max = float(lo), float(hi)
+    pt_spacing = (pt_max - pt_min) / max(1, K - 1) if K > 1 else 0.05
+    rect_width = min(pt_spacing * 0.85, (pt_max - pt_min) / max(10, K) * 0.9) if active_mode != "fixed_nnls" else pt_spacing * 0.9
+    pt_margin = max(pt_spacing / 2, 0.01 * (pt_max - pt_min))
 
     sig_src = ColumnDataSource(data=dict(
         basis_index=np.arange(1, K + 1),
@@ -192,7 +257,7 @@ def nmf_group_importance_dashboard_stable(
     sig_fig.add_layout(basis_axis, 'above')
     
     sig_fig.rect(
-        x="pseudotime", y=0, width=pt_spacing * 0.9, height=1.8,
+        x="pseudotime", y=0, width=rect_width, height=1.8,
         source=sig_src,
         fill_color={"field": "q_value_plot", "transform": cmap},
         line_color="lightgrey",
@@ -252,7 +317,7 @@ def nmf_group_importance_dashboard_stable(
     pval_fig.add_layout(basis_axis_p, 'above')
     
     pval_fig.rect(
-        x="pseudotime", y=0, width=pt_spacing * 0.9, height=1.8,
+        x="pseudotime", y=0, width=rect_width, height=1.8,
         source=sig_src_p,
         fill_color={"field": "p_value_plot", "transform": cmap_p},
         line_color="lightgrey",
@@ -384,6 +449,7 @@ def nmf_group_importance_dashboard_stable(
 
     return pn.Column(
         pn.pane.Markdown("**Differential basis stats (Kruskal + BH-FDR)**"),
+        pn.pane.Markdown(recon_note, styles={"color": "#475569", "font-size": "0.92em"}),
         stats_pane,
         pn.Row(download_btn),
         pn.layout.Divider(),
@@ -401,10 +467,12 @@ class NMFMetaDashboardController:
     def __init__(self):
         self.H_df: pd.DataFrame | None = None
         self.centers: np.ndarray | None = None
+        self.basis_info: dict | None = None
         self.metadata_df: pd.DataFrame | None = None
 
         self.file_input_meta = pn.widgets.FileInput(accept=".csv,.xlsx", multiple=False)
         self.file_input_nmf = pn.widgets.FileInput(accept=".csv", multiple=False)
+        self.file_input_basis_json = pn.widgets.FileInput(accept=".json", multiple=False)
         
         self.import_btn = pn.widgets.Button(name="Import Data", button_type="primary")
         self.import_btn.on_click(self._on_import_data)
@@ -438,6 +506,8 @@ class NMFMetaDashboardController:
             pn.pane.Markdown("**1. Provide NMF Loadings:**", styles={"color": "#555", "margin-top": "10px"}),
             pn.pane.Markdown("*(If you have already generated NMF loadings in the current session, this will automatically populate. Otherwise, upload a previously exported NMF matrix CSV.)*"),
             pn.Row(self.file_input_nmf),
+            pn.pane.Markdown("**1b. Optional Basis/Motifs JSON (for offline True NMF / Peak Consensus reconstruction):**", styles={"color": "#555", "margin-top": "6px"}),
+            pn.Row(self.file_input_basis_json),
             self.nmf_preview,
             pn.pane.Markdown("**2. Provide Metadata:**", styles={"color": "#555", "margin-top": "10px"}),
             pn.Row(self.file_input_meta),
@@ -455,13 +525,28 @@ class NMFMetaDashboardController:
             sizing_mode="stretch_width"
         )
 
-    def set_H(self, H_df: pd.DataFrame, centers: np.ndarray | None = None):
+    def set_H(self, H_df: pd.DataFrame, centers: np.ndarray | None = None, roi_range: tuple[float, float] | None = None, basis_info: dict | None = None):
         self.H_df = H_df.copy()
         self.centers = centers
-        
-        if self.centers is not None and len(self.centers) > 0:
-            self.roi_lo.value = float(np.min(self.centers))
-            self.roi_hi.value = float(np.max(self.centers))
+        if basis_info is not None:
+            self.basis_info = basis_info
+
+        # Inherit exact ROI from live NMF parameters (or basis_info) instead of narrowing to peak centers
+        if roi_range is not None and len(roi_range) == 2 and roi_range[0] < roi_range[1]:
+            self.roi_lo.value = float(roi_range[0])
+            self.roi_hi.value = float(roi_range[1])
+        elif isinstance(self.basis_info, dict) and "roi" in self.basis_info and len(self.basis_info["roi"]) == 2:
+            self.roi_lo.value = float(self.basis_info["roi"][0])
+            self.roi_hi.value = float(self.basis_info["roi"][1])
+        elif self.centers is not None and len(self.centers) > 0:
+            # Only use centers range for legacy fixed NNLS where centers span the full ROI
+            basis_cols = [c for c in H_df.columns if c != "Unnamed: 0"]
+            if _detect_decomp_type(basis_cols) == "fixed_nnls":
+                self.roi_lo.value = float(np.min(self.centers))
+                self.roi_hi.value = float(np.max(self.centers))
+            else:
+                self.roi_lo.value = 0.0
+                self.roi_hi.value = 1.0
         else:
             self.roi_lo.value = 0.0
             self.roi_hi.value = 1.0
@@ -551,12 +636,23 @@ class NMFMetaDashboardController:
         nmf_loaded = False
         meta_loaded = False
         
+        if self.file_input_basis_json.value:
+            try:
+                import json
+                self.basis_info = json.loads(bytes(self.file_input_basis_json.value).decode("utf-8"))
+                if "roi" in self.basis_info and len(self.basis_info["roi"]) == 2:
+                    self.roi_lo.value = float(self.basis_info["roi"][0])
+                    self.roi_hi.value = float(self.basis_info["roi"][1])
+            except Exception as e:
+                self.status.object = f"**Error parsing Basis/Motifs JSON:** {e}"
+                return
+
         if self.file_input_nmf.value:
             try:
                 filename = self.file_input_nmf.filename
                 content = self.file_input_nmf.value
                 df = pd.read_csv(io.BytesIO(content))
-                self.set_H(df)
+                self.set_H(df, basis_info=self.basis_info)
                 nmf_loaded = True
             except Exception as e:
                 self.status.object = f"**Error parsing NMF file:** {e}"
@@ -628,6 +724,7 @@ class NMFMetaDashboardController:
                 min_group_size=self.min_group_size.value,
                 roi_range=(self.roi_lo.value, self.roi_hi.value),
                 svg_export_mode=self.svg_export.value,
+                basis_info=self.basis_info,
             )
             self.dashboard_pane.append(dash)
             from common_plot import apply_export_prefix_to_pane, TitledPlotPane
