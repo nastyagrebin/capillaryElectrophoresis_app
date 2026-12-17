@@ -184,6 +184,13 @@ class AlignmentController:
             pn.Row(self.targets_input, self.reference_sample, self.cow_segments, self.cow_slack),
             pn.Row(self.finalize_btn, pn.Spacer(width=10), self.cow_apply_all_btn),
             pn.pane.Markdown(
+                "_**Tip for amyloglucosidase-treated samples:** Uncheck **Align in Mobility Space (`1/t_m`)**, set **Exclude Early** to **`5.5` min**, and set **COW Segments = `20`**, **Max Slack = `3`**. "
+                "Prioritize aligning the small but recognizable **mucin peaks** over perfectly aligning late-run spike-ins (e.g., Glc15 or Aga15). "
+                "Use **Resample 10** to test several different random 10-sample subsets before applying to all samples._",
+                styles={"color": "#475569", "font-size": "0.9em"},
+                sizing_mode="stretch_width",
+            ),
+            pn.pane.Markdown(
                 "_**Performance note:** Applying Auto Elastic (COW) alignment to ALL samples on large cohorts is computationally intensive and may take 30–120+ seconds. Always tune COW parameters on the 10-sample exploratory preview first._",
                 styles={"color": "#555"},
                 sizing_mode="stretch_width",

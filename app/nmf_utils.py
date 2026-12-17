@@ -87,10 +87,10 @@ class NMFController:
             value="True Low-Rank NMF / MCR-ALS (Learned Motifs)",
             width=330,
         )
-        self.r_slider = pn.widgets.IntSlider(name="R (number of latent motifs)", start=2, end=30, value=8, step=1, width=220)
+        self.r_slider = pn.widgets.IntSlider(name="R (number of latent motifs)", start=2, end=50, value=8, step=1, width=220)
         self.k_slider = pn.widgets.IntSlider(name="K (number of basis)", start=20, end=500, value=250, step=5, width=220, visible=False)
         self.max_peaks_input = pn.widgets.IntInput(name="Max Consensus Peaks", value=80, start=5, end=250, width=150, visible=False)
-        self.prom_snr_input = pn.widgets.FloatInput(name="Peak Prominence (SNR x sigma)", value=3.0, step=0.5, start=0.5, end=50.0, width=180, visible=False)
+        self.prom_snr_input = pn.widgets.FloatInput(name="Peak Prominence (SNR x sigma)", value=3.0, step=0.1, start=0.05, end=50.0, width=180, visible=False)
         self.peak_detect_mode = pn.widgets.Select(
             name="Peak Detection Mode",
             options={
@@ -184,6 +184,11 @@ class NMFController:
             pn.Column(pn.pane.Markdown("Check samples to **exclude** from NMF:"), self.exclude_group, sizing_mode="stretch_width", styles={'background': '#f9f9f9', 'padding': '10px', 'border-radius': '5px'}),
             pn.Row(self.decomp_mode, pn.Spacer(width=10), self.r_slider, self.k_slider, self.peak_detect_mode, self.max_peaks_input, self.prom_snr_input),
             pn.Row(self.l2_input, pn.Spacer(width=10), self.roi_lo, pn.Spacer(width=10), self.roi_hi, pn.Spacer(width=10), self.sample_select, pn.Spacer(width=10), self.asinh_toggle),
+            pn.pane.Markdown(
+                "_**Tip for amyloglucosidase-treated samples:** Set **L2 / Sparsity Penalty = `0`**. For peak-based decomposition, use **2nd-Derivative (Peaks + Shoulders)** with a **very low SNR threshold** (e.g., `0.1–0.5`) to capture small mucin peaks._",
+                styles={"color": "#475569", "font-size": "0.9em"},
+                sizing_mode="stretch_width",
+            ),
             pn.Row(self.preview_btn, pn.Spacer(width=12), self.calc_btn),
             self.recon_pane,
             pn.Row(self.recon_send_btn, self.recon_send_status),

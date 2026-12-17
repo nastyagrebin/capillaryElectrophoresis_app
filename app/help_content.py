@@ -102,6 +102,13 @@ HELP_TEXT: dict[str, str] = {
   - **COW Max Slack:** How far each segment boundary is allowed to shift.
 - **Warping Distortion QC:** Measures how aggressively each sample had to be stretched/compressed. Flagged high-distortion samples often indicate bad capillaries or mis-picked anchors.
 
+#### Recommended Preset for Amyloglucosidase-Treated Samples
+- **Align in Mobility Space (`1 / t_m`):** **OFF** (uncheck)
+- **Exclude Early (min):** **`5.5` min**
+- **COW Segments:** **`20`** | **COW Max Slack:** **`3`**
+- **What to prioritize visually:** It is **far more important** to align the small but recognizable **mucin peaks** than to force late-run internal standards/spike-ins (such as **Glc15** or **Aga15**) into perfect alignment.
+- **Check multiple exploratory subsets:** Click **Resample 10** and inspect **several random sets of 10 samples** before committing to your final parameters and clicking **Apply COW Parameters to ALL Samples**.
+
 #### Best-Use Cases
 - Use **Auto Elastic (COW)** for fast, hands-off alignment of large cohorts or when anchor peaks are missing in some samples.
 - Use **Align to Reference** when you have clear, universal internal standard landmarks across every run.
@@ -126,6 +133,11 @@ HELP_TEXT: dict[str, str] = {
 #### Key Parameters
 - **ROI start / end:** Restricts decomposition to a pseudotime window (e.g. `0.22` to `0.80` to exclude unretained dye fronts or late tails).
 - **L2 / Sparsity Penalty:** Stabilizes collinear features in NNLS / Adaptive Dictionary, or encourages sparser sample weights in True NMF.
+
+#### Recommended Preset for Amyloglucosidase-Treated Samples
+- **L2 / Sparsity Penalty:** Set to **`0`**.
+- **Peak-Based Decomposition:** Choose **Adaptive Consensus Peak Dictionary** with **2nd-Derivative (Peaks + Shoulders)** and a **very low SNR threshold** (e.g., `0.1–0.5`) so small, low-abundance mucin peaks are captured reliably.
+- **Latent Motifs (`R`):** Up to **`50`** motifs are supported if your cohort contains many distinct co-varying features.
 
 #### Choosing the Number of Motifs (`R`): Too Few vs. Too Many?
 - **Signs you have TOO FEW motifs (underfitting):**
