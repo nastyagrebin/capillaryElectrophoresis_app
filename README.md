@@ -1,5 +1,5 @@
 # CEtools Electropherogram Pipeline
-**Current Version:** `v3.0.14`
+**Current Version:** `v3.1.0`
 
 Interactive Bokeh/Panel app for upload → preprocess → align → NMF → alpha diversity → visualize.
 
