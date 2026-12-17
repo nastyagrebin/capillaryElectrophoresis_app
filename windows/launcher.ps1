@@ -19,6 +19,7 @@ $Branch     = "main"
 $Port       = 5006
 
 New-Item -ItemType Directory -Force -Path $AppSupport | Out-Null
+Set-Location $AppSupport
 
 function Write-Log {
     param([string]$Message)
@@ -182,48 +183,74 @@ try {
         )
         if ($choice -eq [System.Windows.Forms.DialogResult]::Yes) {
             Write-Log "Updating CEtools to $shortSha..."
-            $tmpDir = Join-Path $env:TEMP ("cetools_update_" + [Guid]::NewGuid().ToString("N"))
-            New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-            try {
-                $zipPath = Join-Path $tmpDir "src.zip"
-                $zipUrl  = "https://github.com/$GitHubRepo/archive/refs/heads/$Branch.zip"
-                Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -TimeoutSec 45 -UseBasicParsing
-                Expand-Archive -Path $zipPath -DestinationPath $tmpDir -Force
-                $extracted = Get-ChildItem -Path $tmpDir -Directory | Select-Object -First 1
-                if ($extracted -and (Test-Path (Join-Path $extracted.FullName "app\app.py"))) {
-                    $backupDir = "$RepoDir.old"
-                    if (Test-Path $backupDir) { Remove-Item $backupDir -Recurse -Force }
-                    if (Test-Path $RepoDir) { Move-Item $RepoDir $backupDir -Force }
-                    Move-Item $extracted.FullName $RepoDir -Force
-                    if (Test-Path $backupDir) { Remove-Item $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
-                    Set-Content -Path (Join-Path $RepoDir ".cetools_commit") -Value $remoteSha -NoNewline -Encoding ASCII
-                    $newLauncher = Join-Path $RepoDir "windows\launcher.ps1"
-                    if (Test-Path $newLauncher) {
-                        Copy-Item -Path $newLauncher -Destination (Join-Path $AppSupport "launcher.ps1") -Force -ErrorAction SilentlyContinue
-                    }
-
-                    Write-Log "Syncing Python dependencies..."
-                    $reqFile = Join-Path $RepoDir "requirements.txt"
-                    $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
-                    if ($uvCmd -and (Test-Path (Join-Path $VenvDir "Scripts\python.exe"))) {
-                        & $uvCmd.Source pip install --python $PythonBin -r $reqFile 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
-                        & $uvCmd.Source pip install --python $PythonBin --no-deps -e $RepoDir 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
+            $updated = $false
+            if (Test-Path (Join-Path $RepoDir ".git")) {
+                if (Get-Command git -ErrorAction SilentlyContinue) {
+                    $dirty = & git -C $RepoDir diff --name-only -- ':(exclude)*.pyc' 2>$null
+                    if (-not $dirty) {
+                        & git -C $RepoDir fetch origin $Branch 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
+                        & git -C $RepoDir pull --ff-only origin $Branch 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
+                        if ($LASTEXITCODE -eq 0) { $updated = $true }
                     } else {
-                        & $PythonBin -m pip install -q -r $reqFile 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
-                        & $PythonBin -m pip install -q --no-deps -e $RepoDir 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
+                        Write-Log "Local git repo has uncommitted source edits; skipping auto-update to protect local work."
+                        [System.Windows.Forms.MessageBox]::Show(
+                            "Your local git repo has uncommitted edits, so auto-update was skipped to protect your work. Launching current version.",
+                            "CEtools",
+                            [System.Windows.Forms.MessageBoxButtons]::OK,
+                            [System.Windows.Forms.MessageBoxIcon]::Information
+                        ) | Out-Null
                     }
-                    Write-Log "Update to $shortSha complete."
                 }
-            } catch {
-                Write-Log "Update failed: $_"
-                [System.Windows.Forms.MessageBox]::Show(
-                    "Could not download the update right now. Launching your current version of CEtools instead.",
-                    "CEtools Update",
-                    [System.Windows.Forms.MessageBoxButtons]::OK,
-                    [System.Windows.Forms.MessageBoxIcon]::Warning
-                ) | Out-Null
-            } finally {
-                Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            } else {
+                $tmpDir = Join-Path $env:TEMP ("cetools_update_" + [Guid]::NewGuid().ToString("N"))
+                New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+                try {
+                    $zipPath = Join-Path $tmpDir "src.zip"
+                    $zipUrl  = "https://github.com/$GitHubRepo/archive/refs/heads/$Branch.zip"
+                    Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -TimeoutSec 45 -UseBasicParsing
+                    Expand-Archive -Path $zipPath -DestinationPath $tmpDir -Force
+                    $extracted = Get-ChildItem -Path $tmpDir -Directory | Select-Object -First 1
+                    if ($extracted -and (Test-Path (Join-Path $extracted.FullName "app\app.py"))) {
+                        $backupDir = "$RepoDir.old"
+                        if (Test-Path $backupDir) { Remove-Item $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
+                        if (Test-Path $RepoDir) { Move-Item $RepoDir $backupDir -Force }
+                        Move-Item $extracted.FullName $RepoDir -Force
+                        if (Test-Path $backupDir) { Remove-Item $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
+                        $updated = $true
+                    }
+                } catch {
+                    Write-Log "Update failed: $_"
+                    if (-not (Test-Path $RepoDir) -and (Test-Path "$RepoDir.old")) {
+                        Move-Item "$RepoDir.old" $RepoDir -Force -ErrorAction SilentlyContinue
+                    }
+                    [System.Windows.Forms.MessageBox]::Show(
+                        "Could not download the update right now. Launching your current version of CEtools instead.",
+                        "CEtools Update",
+                        [System.Windows.Forms.MessageBoxButtons]::OK,
+                        [System.Windows.Forms.MessageBoxIcon]::Warning
+                    ) | Out-Null
+                } finally {
+                    Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+
+            if ($updated) {
+                Set-Content -Path (Join-Path $RepoDir ".cetools_commit") -Value $remoteSha -NoNewline -Encoding ASCII
+                $newLauncher = Join-Path $RepoDir "windows\launcher.ps1"
+                if (Test-Path $newLauncher) {
+                    Copy-Item -Path $newLauncher -Destination (Join-Path $AppSupport "launcher.ps1") -Force -ErrorAction SilentlyContinue
+                }
+                Write-Log "Syncing Python dependencies..."
+                $reqFile = Join-Path $RepoDir "requirements.txt"
+                $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
+                if ($uvCmd -and (Test-Path (Join-Path $VenvDir "Scripts\python.exe"))) {
+                    & $uvCmd.Source pip install --python $PythonBin -r $reqFile 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
+                    & $uvCmd.Source pip install --python $PythonBin --no-deps -e $RepoDir 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
+                } else {
+                    & $PythonBin -m pip install -q -r $reqFile 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
+                    & $PythonBin -m pip install -q --no-deps -e $RepoDir 2>&1 | Out-File -Append -FilePath $LogFile -Encoding UTF8
+                }
+                Write-Log "Update to $shortSha complete."
             }
         } else {
             Write-Log "User skipped update."
@@ -270,10 +297,14 @@ if ($ready) {
     Write-Log "Server ready at $Url - opening browser."
     Start-Process $Url
 } else {
+    $errSnippet = ""
     if (Test-Path $ServerLogErr) {
         Write-Log "Server stderr tail:"
-        (Get-Content $ServerLogErr -Tail 25 -ErrorAction SilentlyContinue) | ForEach-Object { Write-Log $_ }
+        $tailLines = @(Get-Content $ServerLogErr -Tail 25 -ErrorAction SilentlyContinue)
+        $tailLines | ForEach-Object { Write-Log $_ }
+        $errSnippet = ($tailLines | Select-Object -Last 6) -join "`r`n"
     }
-    Show-ErrorDialog "CEtools failed to start within 30 seconds."
+    $errMsg = if ($errSnippet) { "CEtools failed to start.`r`n`r`nDetails:`r`n$errSnippet" } else { "CEtools failed to start within 30 seconds." }
+    Show-ErrorDialog $errMsg
     exit 1
 }
