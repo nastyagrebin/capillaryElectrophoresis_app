@@ -203,6 +203,11 @@ except Exception:
 
     if [[ "$updated" -eq 1 ]]; then
         echo "$remote_sha" > "$REPO_DIR/.cetools_commit"
+        # Keep CEtools.app's own launcher up to date with future fixes
+        if [[ -f "$REPO_DIR/macos/launcher.sh" && -w "$0" ]]; then
+            cp "$REPO_DIR/macos/launcher.sh" "$0" 2>/dev/null || true
+            chmod +x "$0" 2>/dev/null || true
+        fi
         echo "Syncing Python dependencies..."
         if command -v uv >/dev/null 2>&1 && [[ -x "$VENV_DIR/bin/python" ]]; then
             uv pip install --python "$PYTHON_BIN" -r "$REPO_DIR/requirements.txt" || true
@@ -221,25 +226,18 @@ except Exception:
 check_and_prompt_update
 
 # 5. Launch Panel server in background
+# Always invoke via "$PYTHON_BIN" -m panel (never "$PANEL_BIN"), because Unix
+# #! shebangs inside venv/bin/panel fail when the path contains spaces (e.g. "Application Support").
 notify "Starting CEtools..."
 cd "$REPO_DIR"
 export PYTHONPATH="$REPO_DIR/app:$REPO_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
-if [[ -x "$PANEL_BIN" ]]; then
-    nohup "$PANEL_BIN" serve "$REPO_DIR/app/app.py" \
-        --port "$PORT" \
-        --websocket-max-message-size 104857600 \
-        --allow-websocket-origin="localhost:${PORT}" \
-        --allow-websocket-origin="127.0.0.1:${PORT}" \
-        >>"$LOG_FILE" 2>&1 &
-else
-    nohup "$PYTHON_BIN" -m panel serve "$REPO_DIR/app/app.py" \
-        --port "$PORT" \
-        --websocket-max-message-size 104857600 \
-        --allow-websocket-origin="localhost:${PORT}" \
-        --allow-websocket-origin="127.0.0.1:${PORT}" \
-        >>"$LOG_FILE" 2>&1 &
-fi
+nohup "$PYTHON_BIN" -m panel serve "$REPO_DIR/app/app.py" \
+    --port "$PORT" \
+    --websocket-max-message-size 104857600 \
+    --allow-websocket-origin="localhost:${PORT}" \
+    --allow-websocket-origin="127.0.0.1:${PORT}" \
+    >>"$LOG_FILE" 2>&1 &
 
 SERVER_PID=$!
 echo "$SERVER_PID" > "$PID_FILE"
@@ -262,6 +260,7 @@ if [[ "$READY" -eq 1 ]]; then
     echo "Server ready at $URL — opening browser."
     open "$URL"
 else
-    alert_error "CEtools failed to start within 30 seconds."
+    LAST_ERR="$(tail -n 6 "$LOG_FILE" 2>/dev/null | tr '"' "'" | tr '\n' ' ' | cut -c1-240)"
+    alert_error "CEtools failed to start.\n\nDetails: ${LAST_ERR}"
     exit 1
 fi

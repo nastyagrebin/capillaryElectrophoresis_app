@@ -192,6 +192,10 @@ try {
                     Move-Item $extracted.FullName $RepoDir -Force
                     if (Test-Path $backupDir) { Remove-Item $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
                     Set-Content -Path (Join-Path $RepoDir ".cetools_commit") -Value $remoteSha -NoNewline -Encoding ASCII
+                    $newLauncher = Join-Path $RepoDir "windows\launcher.ps1"
+                    if (Test-Path $newLauncher) {
+                        Copy-Item -Path $newLauncher -Destination (Join-Path $AppSupport "launcher.ps1") -Force -ErrorAction SilentlyContinue
+                    }
 
                     Write-Log "Syncing Python dependencies..."
                     $reqFile = Join-Path $RepoDir "requirements.txt"
@@ -239,14 +243,9 @@ $serveArgs = @(
     "--allow-websocket-origin=127.0.0.1:$Port"
 )
 
-if (Test-Path $PanelBin) {
-    $proc = Start-Process -FilePath $PanelBin -ArgumentList $serveArgs -WorkingDirectory $RepoDir `
-        -WindowStyle Hidden -RedirectStandardOutput $ServerLogOut -RedirectStandardError $ServerLogErr -PassThru
-} else {
-    $pyArgs = @("-m", "panel") + $serveArgs
-    $proc = Start-Process -FilePath $PythonBin -ArgumentList $pyArgs -WorkingDirectory $RepoDir `
-        -WindowStyle Hidden -RedirectStandardOutput $ServerLogOut -RedirectStandardError $ServerLogErr -PassThru
-}
+$pyArgs = @("-m", "panel") + $serveArgs
+$proc = Start-Process -FilePath $PythonBin -ArgumentList $pyArgs -WorkingDirectory $RepoDir `
+    -WindowStyle Hidden -RedirectStandardOutput $ServerLogOut -RedirectStandardError $ServerLogErr -PassThru
 
 Set-Content -Path $PidFile -Value $proc.Id -Encoding ASCII
 Write-Log "Launched Panel server PID=$($proc.Id) on port $Port"

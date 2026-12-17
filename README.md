@@ -8,7 +8,7 @@ Interactive Bokeh/Panel app for upload → preprocess → align → NMF → alph
 ### Easiest Option (macOS): One-Click Desktop App + Auto-Updater
 No Terminal commands, Anaconda, or Git required.
 
-1. Download **`Install_CEtools_macOS.command`** from this repository.
+1. Download **`Install_CEtools_macOS.zip`** from this repository and double-click to unzip it (using the `.zip` preserves macOS execute permissions automatically).
 2. **Right-click** `Install_CEtools_macOS.command` → click **Open** (macOS requires right-click → Open the first time for downloaded scripts).
 3. Wait 1–2 minutes while it automatically sets up an isolated Python 3.10 environment and creates **`CEtools.app`** on your Desktop.
 4. From then on, simply **double-click `CEtools` on your Desktop** to launch the app in your browser!
