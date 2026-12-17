@@ -105,6 +105,7 @@ def compute_nmf_group_figures(
     include_pval: bool = False,
     include_loadings: bool = False,
     loadings_basis_mode: str = "Most Significant Basis",
+    basis_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Compute Kruskal-Wallis stats and generate standalone Bokeh figures for a categorical variable:
@@ -193,19 +194,61 @@ def compute_nmf_group_figures(
     p_values_clipped = np.clip(p_values, 1e-10, 1.0)
 
     lo, hi = roi_range
-    pseudotimes = np.linspace(lo, hi, K)
+    if lo >= hi:
+        lo, hi = 0.0, 1.0
+
+    # Detect decomposition mode from headers / basis_info
+    if basis_cols and all(str(c).startswith("motif_") for c in basis_cols):
+        active_mode = "true_nmf"
+    elif basis_cols and all(str(c).startswith("peak_") for c in basis_cols):
+        active_mode = "consensus_peaks"
+    else:
+        active_mode = "fixed_nnls"
+    if isinstance(basis_info, dict) and basis_info.get("mode") == active_mode:
+        pass
 
     import CEtools as cet
-    if lo < hi:
-        centers = np.linspace(lo, hi, K)
+    if active_mode == "true_nmf" and isinstance(basis_info, dict) and "H_motifs" in basis_info and "grid" in basis_info and len(basis_info["H_motifs"]) == K:
+        motif_grid = np.asarray(basis_info["grid"], dtype=float)
+        H_motifs = np.asarray(basis_info["H_motifs"], dtype=float)
+        centers = np.asarray(basis_info.get("centers", motif_grid[np.argmax(H_motifs, axis=1)]), dtype=float)
+        pseudotimes = centers
+        def Phi(t_eval: np.ndarray) -> np.ndarray:
+            t_eval = np.asarray(t_eval, dtype=float).ravel()
+            return np.column_stack([np.interp(t_eval, motif_grid, H_motifs[k], left=0.0, right=0.0) for k in range(H_motifs.shape[0])])
+    elif active_mode == "consensus_peaks":
+        if isinstance(basis_info, dict) and "centers" in basis_info and "sigmas" in basis_info and len(basis_info["centers"]) == K:
+            centers = np.asarray(basis_info["centers"], dtype=float)
+            sigmas = np.asarray(basis_info["sigmas"], dtype=float)
+        else:
+            parsed = []
+            for c in basis_cols:
+                m = re.search(r"_pt([0-9]*\.?[0-9]+)", str(c))
+                if m:
+                    parsed.append(float(m.group(1)))
+            centers = np.asarray(parsed, dtype=float) if len(parsed) == K else np.linspace(lo, hi, K)
+            if K > 1:
+                diffs = np.diff(np.sort(centers))
+                med_d = float(np.median(diffs[diffs > 1e-6])) if np.any(diffs > 1e-6) else (hi - lo) / max(1, K)
+                sigmas = np.full(K, min(0.4 * med_d, 0.012 * (hi - lo)))
+            else:
+                sigmas = np.full(K, 0.01 * (hi - lo))
+        pseudotimes = centers
+        Phi = cet.make_gaussian_basis(centers, sigmas)
     else:
-        centers = cet.default_gaussian_centers(K)
-    sigma = cet.heuristic_sigma_from_centers(centers)
-    Phi = cet.make_gaussian_basis(centers, sigma)
+        centers = np.linspace(lo, hi, K)
+        pseudotimes = centers
+        sigma = cet.heuristic_sigma_from_centers(centers)
+        Phi = cet.make_gaussian_basis(centers, sigma)
 
-    pt_min, pt_max = pseudotimes.min(), pseudotimes.max()
+    # Basis significance 1D strip only makes sense for legacy Fixed Gaussian NNLS
+    if active_mode != "fixed_nnls":
+        include_sig = False
+        include_pval = False
+
+    pt_min, pt_max = float(lo), float(hi)
     pt_spacing = (pt_max - pt_min) / max(1, K - 1) if K > 1 else 0.1
-    pt_margin = pt_spacing / 2
+    pt_margin = max(pt_spacing / 2, 0.01 * (pt_max - pt_min))
 
     recon_fig = None
     sig_fig = None
@@ -3130,7 +3173,9 @@ class HTMLReportController:
             if target_mode_key and target_mode_key in res_by_mode:
                 H_use = res_by_mode[target_mode_key]["H_df"]
                 roi_use = res_by_mode[target_mode_key].get("roi", roi_range_default)
+                binfo_use = res_by_mode[target_mode_key].get("basis_info")
                 target_section = mode_label
+                resolved_mode_key = target_mode_key
             else:
                 H_use = H_df_default
                 roi_use = roi_range_default
@@ -3139,10 +3184,23 @@ class HTMLReportController:
                 bcols = [str(c) for c in H_use.columns if c not in ("Unnamed: 0", "_sid", "sample", "sample_id")]
                 if bcols and all(c.startswith("motif_") for c in bcols):
                     target_section = "True NMF Decomposition"
+                    resolved_mode_key = "true_nmf"
                 elif bcols and all(c.startswith("peak_") for c in bcols):
                     target_section = "Adaptive Peak Selection"
+                    resolved_mode_key = "consensus_peaks"
                 else:
                     target_section = "Fixed Gaussian NNLS"
+                    resolved_mode_key = "fixed_nnls"
+                binfo_use = (res_by_mode.get(resolved_mode_key) or {}).get("basis_info") or (getattr(nmf_ctrl_ref, "basis_info", None) if nmf_ctrl_ref else None)
+
+            # Skip auto-generating a duplicate Card 3 block if the user already sent Enriched Features & Recon for this (mode, col_name)
+            safe_col_check = re.sub(r"[^a-zA-Z0-9_]", "_", str(col_name))
+            sent_meta_ids = {p.get("id", "") for p in self.additional_pipeline_plots}
+            nmf_meta_ref = self.controllers.get("nmf_meta")
+            if nmf_meta_ref and hasattr(nmf_meta_ref, "html_plots"):
+                sent_meta_ids.update(p.get("id", "") for p in nmf_meta_ref.html_plots)
+            if f"nmfmeta_{resolved_mode_key}_{safe_col_check}_recon" in sent_meta_ids or f"nmfmeta_{resolved_mode_key}_{safe_col_check}_enriched" in sent_meta_ids:
+                continue
 
             try:
                 g_figs = compute_nmf_group_figures(
@@ -3155,7 +3213,8 @@ class HTMLReportController:
                     include_sig=inc_sig,
                     include_pval=inc_pval,
                     include_loadings=inc_loadings,
-                    loadings_basis_mode=loadings_mode
+                    loadings_basis_mode=loadings_mode,
+                    basis_info=binfo_use,
                 )
                 selected_nmf_groups.append({
                     "col_name": col_name,
@@ -4322,7 +4381,6 @@ class HTMLReportController:
   </div>
 
   {toc_html}
-  {params_html}
   {body_sections_html}
 
   <div class="footer">

@@ -82,14 +82,15 @@ $Url = "http://localhost:${Port}/app"
 if (Test-PortOpen -TargetPort $Port) {
     Write-Log "CEtools is already running at $Url"
     $ans = [System.Windows.Forms.MessageBox]::Show(
-        "CEtools is already running at:`r`n$Url`r`n`r`nClick YES to open CEtools in your browser.`r`nClick NO to stop the CEtools background server.",
+        "CEtools is already running at:`r`n$Url`r`n`r`nClick YES to open CEtools in your browser.`r`nClick NO to restart & check for updates.`r`nClick CANCEL to quit the background server.",
         "CEtools",
         [System.Windows.Forms.MessageBoxButtons]::YesNoCancel,
         [System.Windows.Forms.MessageBoxIcon]::Information
     )
     if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) {
         Start-Process $Url
-    } elseif ($ans -eq [System.Windows.Forms.DialogResult]::No) {
+        exit 0
+    } else {
         if (Test-Path $PidFile) {
             $oldPid = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()
             if ($oldPid -match '^\d+$') {
@@ -103,15 +104,19 @@ if (Test-PortOpen -TargetPort $Port) {
                 Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue
             }
         } catch {}
+        Start-Sleep -Seconds 1
         Write-Log "Stopped CEtools server."
-        [System.Windows.Forms.MessageBox]::Show(
-            "CEtools server has been stopped.",
-            "CEtools",
-            [System.Windows.Forms.MessageBoxButtons]::OK,
-            [System.Windows.Forms.MessageBoxIcon]::Information
-        ) | Out-Null
+        if ($ans -eq [System.Windows.Forms.DialogResult]::Cancel) {
+            [System.Windows.Forms.MessageBox]::Show(
+                "CEtools server has been stopped.",
+                "CEtools",
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Information
+            ) | Out-Null
+            exit 0
+        }
+        Write-Log "Restarting & checking for updates..."
     }
-    exit 0
 }
 
 # 2. Locate Python & Panel executables

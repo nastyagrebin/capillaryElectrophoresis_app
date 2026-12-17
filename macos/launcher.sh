@@ -20,6 +20,7 @@ REPO_DIR="$APP_SUPPORT/repo"
 VENV_DIR="$APP_SUPPORT/.venv"
 
 mkdir -p "$APP_SUPPORT" "$LOG_DIR"
+cd "$APP_SUPPORT"
 exec >>"$LOG_FILE" 2>&1
 echo "================================================================"
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] CEtools launcher started"
@@ -56,25 +57,34 @@ alert_error() {
 }
 
 # 1. Check if CEtools is already running on PORT (fast TCP check — does not spawn a Panel session)
+stop_running_server() {
+    if [[ -f "$PID_FILE" ]]; then
+        local old_pid
+        old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+        if [[ -n "$old_pid" ]]; then
+            kill "$old_pid" 2>/dev/null || true
+        fi
+        rm -f "$PID_FILE"
+    fi
+    local port_pids
+    port_pids="$(lsof -ti tcp:"$PORT" 2>/dev/null || true)"
+    if [[ -n "$port_pids" ]]; then
+        kill $port_pids 2>/dev/null || true
+    fi
+    sleep 1
+}
+
 if nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1; then
     echo "CEtools is already running at $URL"
-    CHOICE="$(osascript -e "button returned of (display dialog \"CEtools is already running at:\n${URL}\" with title \"CEtools\" buttons {\"Quit Server\", \"Open in Browser\"} default button \"Open in Browser\" with icon note)" 2>/dev/null || echo "Open in Browser")"
+    CHOICE="$(osascript -e "button returned of (display dialog \"CEtools is already running at:\n${URL}\" with title \"CEtools\" buttons {\"Quit Server\", \"Restart & Check Updates\", \"Open in Browser\"} default button \"Open in Browser\" with icon note)" 2>/dev/null || echo "Open in Browser")"
     if [[ "$CHOICE" == "Quit Server" ]]; then
-        if [[ -f "$PID_FILE" ]]; then
-            OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
-            if [[ -n "$OLD_PID" ]]; then
-                kill "$OLD_PID" 2>/dev/null || true
-            fi
-            rm -f "$PID_FILE"
-        fi
-        # Also stop any stray panel process on PORT
-        PORT_PIDS="$(lsof -ti tcp:"$PORT" 2>/dev/null || true)"
-        if [[ -n "$PORT_PIDS" ]]; then
-            kill $PORT_PIDS 2>/dev/null || true
-        fi
+        stop_running_server
         notify "CEtools server stopped."
         echo "Stopped CEtools server."
         exit 0
+    elif [[ "$CHOICE" == "Restart & Check Updates" ]]; then
+        echo "User chose Restart & Check Updates — stopping running server..."
+        stop_running_server
     else
         open "$URL"
         exit 0
@@ -170,20 +180,25 @@ except Exception:
     echo "Updating CEtools to $short_sha..."
 
     local updated=0
-    if [[ -d "$REPO_DIR/.git" ]] && has_real_git; then
-        # Only fast-forward pull if working tree is clean
-        if [[ -z "$(git -C "$REPO_DIR" status --porcelain 2>/dev/null)" ]]; then
-            if git -C "$REPO_DIR" fetch origin "$BRANCH" && git -C "$REPO_DIR" pull --ff-only origin "$BRANCH"; then
-                updated=1
+    if [[ -d "$REPO_DIR/.git" ]]; then
+        if has_real_git; then
+            # Ignore tracked __pycache__/*.pyc changes when checking cleanliness
+            if git -C "$REPO_DIR" diff --quiet -- ':!*.pyc' 2>/dev/null; then
+                if git -C "$REPO_DIR" fetch origin "$BRANCH" && git -C "$REPO_DIR" pull --ff-only origin "$BRANCH"; then
+                    updated=1
+                else
+                    echo "git pull failed; launching current local checkout."
+                fi
+            else
+                echo "Local git repo has uncommitted source edits; skipping git pull to protect local work."
+                osascript -e 'display dialog "Your local git repo has uncommitted edits, so auto-update was skipped to protect your work. Launching current version." with title "CEtools" buttons {"OK"} default button "OK"' >/dev/null 2>&1 || true
+                return 0
             fi
         else
-            echo "Local git repo has uncommitted changes; skipping git pull to protect local edits."
-            osascript -e 'display dialog "Your local CEtools folder has uncommitted edits, so auto-update was skipped to protect your work. Launching current version." with title "CEtools" buttons {"OK"} default button "OK"' >/dev/null 2>&1 || true
+            echo "Repo is a .git checkout without git CLI; launching current version."
             return 0
         fi
-    fi
-
-    if [[ "$updated" -eq 0 ]]; then
+    else
         local tmp_dir
         tmp_dir="$(mktemp -d /tmp/cetools_update_XXXXXX)"
         if curl -fsSL --max-time 45 "https://github.com/${GITHUB_REPO}/archive/refs/heads/${BRANCH}.tar.gz" -o "$tmp_dir/src.tar.gz" \
@@ -191,14 +206,20 @@ except Exception:
             local extracted
             extracted="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
             if [[ -n "$extracted" && -f "$extracted/app/app.py" ]]; then
-                rm -rf "${REPO_DIR}.old"
-                mv "$REPO_DIR" "${REPO_DIR}.old"
-                mv "$extracted" "$REPO_DIR"
-                rm -rf "${REPO_DIR}.old"
-                updated=1
+                rm -rf "${REPO_DIR}.old" 2>/dev/null || true
+                if mv "$REPO_DIR" "${REPO_DIR}.old" 2>/dev/null && mv "$extracted" "$REPO_DIR" 2>/dev/null; then
+                    rm -rf "${REPO_DIR}.old" 2>/dev/null || true
+                    updated=1
+                else
+                    # Restore if partial move occurred
+                    if [[ ! -d "$REPO_DIR" && -d "${REPO_DIR}.old" ]]; then
+                        mv "${REPO_DIR}.old" "$REPO_DIR" 2>/dev/null || true
+                    fi
+                    echo "Failed to swap REPO_DIR during tarball update (permissions?); launching current version."
+                fi
             fi
         fi
-        rm -rf "$tmp_dir"
+        rm -rf "$tmp_dir" 2>/dev/null || true
     fi
 
     if [[ "$updated" -eq 1 ]]; then
