@@ -1342,13 +1342,16 @@ def _wire_baseline_apply():
         if not out: baseline_ctrl.status.object = warn("Generate a baseline preview first."); return
         _set_working_dataset(out)
         baseline_ctrl.status.object = ok(f"Baseline-subtracted data applied to ALL {len(out)} samples.")
-        state.session_log["Preprocessing: Baseline"] = {
-            "Status": "Applied",
-            "Method": baseline_ctrl.baseline_method.value,
-            "Smoothness log10(lambda)": baseline_ctrl.log10_lam.value,
-            "Baseline Start": baseline_ctrl.baseline_start.value,
-            "Baseline End": baseline_ctrl.baseline_end.value
-        }
+        b_method = str(baseline_ctrl.baseline_method.value)
+        b_log = {"Status": "Applied", "Method": b_method}
+        if "arPLS" in b_method or "AsLS" in b_method:
+            b_log["Smoothness log10(lambda)"] = baseline_ctrl.log10_lam.value
+            if "AsLS" in b_method:
+                b_log["Asymmetry (p)"] = baseline_ctrl.asls_p.value
+        else:
+            b_log["Baseline Window Start"] = baseline_ctrl.baseline_start.value
+            b_log["Baseline Window End"] = baseline_ctrl.baseline_end.value
+        state.session_log["Preprocessing: Baseline"] = b_log
         _unlock_normalization()
         _sync_preproc_exploratory(resample=False)
     baseline_ctrl.apply_btn.on_click(_apply)
@@ -1397,20 +1400,19 @@ def _wire_norm_apply_skip():
         state.current_by_sample = {k: v.copy() for k, v in out.items()}
         norm_ctrl.status.object = ok(f"Normalized data applied to all {len(out)} samples. Alignment updated.")
         
-        # Log norm parameters
-        try:
-            xmin = float(norm_ctrl._sel_state.data['xmin'][0])
-            xmax = float(norm_ctrl._sel_state.data['xmax'][0])
-        except Exception:
-            xmin, xmax = "Unknown", "Unknown"
-            
         method = getattr(norm_ctrl, "_last_chosen_method", None) or "Applied"
-            
-        state.session_log["Preprocessing: Normalization"] = {
-            "Status": method,
-            "Reference Peak Start": xmin,
-            "Reference Peak End": xmax
+        n_log = {
+            "Method": method,
+            "CE Velocity Correction (I / t_m)": "ON" if getattr(getattr(norm_ctrl, "ce_velocity_chk", None), "value", False) else "OFF",
         }
+        if any(k in str(method).lower() for k in ("area", "height", "standard", "peak")) and "total" not in str(method).lower() and "pqn" not in str(method).lower():
+            try:
+                xmin = float(norm_ctrl._sel_state.data['xmin'][0])
+                xmax = float(norm_ctrl._sel_state.data['xmax'][0])
+                n_log["Reference Peak Window"] = f"{xmin:.3f} to {xmax:.3f}"
+            except Exception:
+                pass
+        state.session_log["Preprocessing: Normalization"] = n_log
         
         _goto_alignment_with_current(note="(apply)")
         try: _maybe_snapshot("(after norm apply)")
@@ -1439,11 +1441,21 @@ def _alignment_done_callback(pseudotimes_df: pd.DataFrame, norm_df: pd.DataFrame
     state.rows_are_traces_aligned = bool(rows_are_traces)
     bridge_status.object = ok("Alignment completed. Proceed to NMF.")
     
-    state.session_log["Alignment"] = {
-        "Status": "Completed",
-        "Mode": alignment_ctrl.align_mode.value,
-        "Reference Sample": alignment_ctrl.reference_sample.value
+    a_mode = str(alignment_ctrl.align_mode.value)
+    a_log = {
+        "Mode": a_mode,
+        "Mobility Space (1/t_m)": "ON" if getattr(getattr(alignment_ctrl, "mobility_chk", None), "value", False) else "OFF",
+        "Jacobian Area Preservation": "ON" if getattr(getattr(alignment_ctrl, "jacobian_chk", None), "value", False) else "OFF",
     }
+    if "COW" in a_mode or "Elastic" in a_mode:
+        a_log["COW Segments"] = getattr(getattr(alignment_ctrl, "cow_segments", None), "value", "")
+        a_log["COW Max Slack"] = getattr(getattr(alignment_ctrl, "cow_slack", None), "value", "")
+        a_log["Exclude Early (min)"] = getattr(getattr(alignment_ctrl, "cow_exclude_early", None), "value", "")
+        if alignment_ctrl.reference_sample.value:
+            a_log["Reference Sample"] = alignment_ctrl.reference_sample.value
+    elif "Reference" in a_mode and alignment_ctrl.reference_sample.value:
+        a_log["Reference Sample"] = alignment_ctrl.reference_sample.value
+    state.session_log["Alignment"] = a_log
     
     # Prime current NMF and focus its tab
     try:
@@ -1474,15 +1486,46 @@ except Exception:
 
 # ---------- When either NMF finishes, unlock viz ----------
 def _nmf_done_callback(H_df: pd.DataFrame, centers: Optional[np.ndarray] = None):
-    state.session_log["NMF"] = {
-        "Status": "Completed",
-        "Num Components": nmf_ctrl.k_slider.value,
-        "L2 Penalty": nmf_ctrl.l2_input.value,
-        "ROI Start": nmf_ctrl.roi_lo.value,
-        "ROI End": nmf_ctrl.roi_hi.value
-    }
+    binfo = getattr(nmf_ctrl, "basis_info", None) or {}
+    mode_key = binfo.get("mode", "fixed_nnls")
+    roi_str = f"[{nmf_ctrl.roi_lo.value:.2f}, {nmf_ctrl.roi_hi.value:.2f}]"
+    excl = list(nmf_ctrl.exclude_group.value or [])
+
+    if mode_key == "true_nmf":
+        log_key = "Decomposition: True NMF"
+        entry = {
+            "Method": "True Low-Rank NMF / MCR-ALS",
+            "Motifs (R)": int(nmf_ctrl.r_slider.value),
+            "Sparsity / L2 Penalty": nmf_ctrl.l2_input.value,
+            "ROI Range": roi_str,
+        }
+    elif mode_key == "consensus_peaks":
+        log_key = "Decomposition: Adaptive Peak Selection"
+        entry = {
+            "Method": "Adaptive Consensus Peak Dictionary",
+            "Peak Detection Mode": str(nmf_ctrl.peak_detect_mode.value),
+            "Max Peaks": int(nmf_ctrl.max_peaks_input.value),
+            "Prominence / SNR": nmf_ctrl.prom_snr_input.value,
+            "Detected Peaks": int(H_df.shape[1]),
+            "L2 Penalty": nmf_ctrl.l2_input.value,
+            "ROI Range": roi_str,
+        }
+    else:
+        log_key = "Decomposition: Fixed Gaussian NNLS"
+        entry = {
+            "Method": "Fixed Gaussian NNLS",
+            "Number of Bases (K)": int(nmf_ctrl.k_slider.value),
+            "L2 Penalty": nmf_ctrl.l2_input.value,
+            "ROI Range": roi_str,
+        }
+    if excl:
+        entry["Excluded Samples"] = f"{len(excl)} ({', '.join(excl[:5])}{'...' if len(excl) > 5 else ''})"
+
+    # Remove legacy generic 'NMF' key if present and store under exact mode key
+    state.session_log.pop("NMF", None)
+    state.session_log[log_key] = entry
     _unlock_viz_after_nmf(H_df, centers)
-    bridge_status.object = ok("NMF loadings set for this session.")
+    bridge_status.object = ok("Decomposition loadings set for this session.")
     try: _maybe_snapshot("(after NMF)")
     except Exception: pass
 
@@ -1492,13 +1535,17 @@ except Exception:
     pass
 
 def _diversity_updated_callback(div_df: pd.DataFrame):
-    state.session_log["Alpha Diversity"] = {
-        "Status": "Completed",
-        "Edge Smooth Window": diversity_ctrl.edge_smooth.value,
-        "Baseline Window": diversity_ctrl.baseline_window.value,
-        "ROI Start": diversity_ctrl.roi_lo.value,
-        "ROI End": diversity_ctrl.roi_hi.value
+    d_log = {
+        "Peak Value": str(diversity_ctrl.value_kind.value),
+        "Abundance Transform": str(getattr(getattr(diversity_ctrl, "area_transform", None), "value", "raw")),
+        "Prominence": f"{diversity_ctrl.prominence.value} ({diversity_ctrl.prom_mode.value})",
+        "ROI Range": f"[{diversity_ctrl.roi_lo.value:.2f}, {diversity_ctrl.roi_hi.value:.2f}]",
     }
+    if getattr(diversity_ctrl.edge_smooth, "value", 0) and int(diversity_ctrl.edge_smooth.value) > 0:
+        d_log["Legacy Edge SG Window"] = int(diversity_ctrl.edge_smooth.value)
+    if getattr(diversity_ctrl.baseline_window, "value", 0.0) and float(diversity_ctrl.baseline_window.value) > 0:
+        d_log["Legacy Sliding Baseline (t)"] = float(diversity_ctrl.baseline_window.value)
+    state.session_log["Alpha Diversity"] = d_log
     viz_ctrl.set_diversity(div_df)
 
 try:

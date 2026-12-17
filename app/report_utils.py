@@ -54,8 +54,11 @@ class FinalReportController:
             "Preprocessing: Baseline",
             "Preprocessing: Normalization",
             "Alignment",
+            "Alpha Diversity",
+            "Decomposition: True NMF",
+            "Decomposition: Adaptive Peak Selection",
+            "Decomposition: Fixed Gaussian NNLS",
             "NMF",
-            "Alpha Diversity"
         ]
         
         for step in step_order:

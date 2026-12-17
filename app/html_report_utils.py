@@ -1730,8 +1730,8 @@ class HTMLReportController:
             "metrics_df": df.copy(),
         }
 
-    def _format_alpha_div_table_html(self, alpha_data: Dict[str, Any]) -> str:
-        df = alpha_data.get("metrics_df")
+    def _format_alpha_div_table_html(self, alpha_data: Any) -> str:
+        df = alpha_data if isinstance(alpha_data, pd.DataFrame) else (alpha_data.get("metrics_df") if isinstance(alpha_data, dict) else None)
         if df is None or df.empty:
             return "<p style='color: #64748b; font-style: italic;'>No alpha diversity metrics available.</p>"
 
@@ -3252,6 +3252,35 @@ class HTMLReportController:
                         "markov_table_data": sp.get("markov_table_data")
                     })
 
+        # Deduplicate Alpha Diversity Table & Beta Diversity standard vs sent-from-tab entries
+        deduped_std = []
+        seen_alpha_table = False
+        seen_beta_pcoa = False
+        seen_beta_bary = False
+        seen_ids = set()
+        for sp in selected_standard_plots:
+            sid = sp.get("id", "")
+            if sid in seen_ids:
+                continue
+            is_alpha_tbl = (sp.get("alpha_table_data") is not None) or (sp.get("type") == "alpha_table") or (sid in ("alpha_div_table", "alpha_div_table_custom"))
+            if is_alpha_tbl:
+                if seen_alpha_table:
+                    continue
+                seen_alpha_table = True
+            is_beta_pcoa = (sid == "beta_div_pcoa") or (sp.get("type") == "beta_pcoa")
+            if is_beta_pcoa:
+                if seen_beta_pcoa:
+                    continue
+                seen_beta_pcoa = True
+            is_beta_bary = (sid == "beta_div_barycenters") or (sp.get("type") == "beta_barycenters")
+            if is_beta_bary:
+                if seen_beta_bary:
+                    continue
+                seen_beta_bary = True
+            seen_ids.add(sid)
+            deduped_std.append(sp)
+        selected_standard_plots = deduped_std
+
         # Count total items
         nmf_group_fig_count = 0
         for grp in selected_nmf_groups:
@@ -3264,13 +3293,17 @@ class HTMLReportController:
         if total_items == 0:
             raise ValueError("No plots or images selected! Please select at least one standard plot, configure an NMF group section, or add an additional figure.")
 
-        # 4. Prepare Bokeh figures dictionary for components()
+        # 4. Prepare Bokeh figures dictionary with guaranteed-unique per-item render keys
         figures_dict: Dict[str, bokeh.models.LayoutDOM] = {}
+        fig_seq = 0
 
-        # Standard plots
+        # Standard plots (and synced tab plots)
         for sp in selected_standard_plots:
             if sp.get("figure") is not None:
-                figures_dict[f"std_{sp['id']}"] = sp["figure"]
+                fig_seq += 1
+                dk = f"fig_{fig_seq}"
+                sp["_div_key"] = dk
+                figures_dict[dk] = sp["figure"]
 
         # Nested NMF group plots
         for g_idx, grp in enumerate(selected_nmf_groups):
@@ -3287,7 +3320,11 @@ class HTMLReportController:
 
         # Subplots
         for sp in selected_sub_plots:
-            figures_dict[f"sub_{sp['id']}"] = sp["figure"]
+            if sp.get("figure") is not None:
+                fig_seq += 1
+                dk = f"fig_{fig_seq}"
+                sp["_div_key"] = dk
+                figures_dict[dk] = sp["figure"]
 
         # Render Bokeh scripts and divs safely with document detachment
         set_bokeh_output_backend_svg(figures_dict)
@@ -3417,7 +3454,28 @@ class HTMLReportController:
                 return normalize_section_name(item.get("target_section", "True NMF Decomposition"))
             if item_id.startswith("diag_ckpt_"):
                 return "Dataset Quality & Diagnostic Checkpoint"
+            if item_id in ("viz_scree", "viz_loadings_pc1_3"):
+                viz_ctrl_r = self.controllers.get("viz")
+                if viz_ctrl_r and hasattr(viz_ctrl_r, "_detect_decomp_section"):
+                    _, detected_sec = viz_ctrl_r._detect_decomp_section()
+                    if detected_sec in ("True NMF Decomposition", "Adaptive Peak Selection", "Fixed Gaussian NNLS"):
+                        return detected_sec
+                return "Dimensionality Reduction"
+            if item_id == "nmf_reg_matrix":
+                nmf_meta_r = self.controllers.get("nmf_meta")
+                rm = getattr(nmf_meta_r, "last_reg_mode", None)
+                if rm == "true_nmf":
+                    return "True NMF Decomposition"
+                if rm == "consensus_peaks":
+                    return "Adaptive Peak Selection"
+                return "Fixed Gaussian NNLS"
             if item_id.startswith("sub_recon_") or item_type == "sample_reconstruction":
+                nmf_r = self.controllers.get("nmf")
+                am = (getattr(nmf_r, "basis_info", None) or {}).get("mode", "true_nmf") if nmf_r else "true_nmf"
+                if am == "consensus_peaks":
+                    return "Adaptive Peak Selection"
+                if am == "fixed_nnls":
+                    return "Fixed Gaussian NNLS"
                 return "True NMF Decomposition"
             if item_id.startswith("sub_alpha_peak_") or item_type in ("alpha_peak", "beta_pcoa", "beta_barycenters"):
                 return "Alpha & Beta Diversity"
@@ -3624,11 +3682,34 @@ class HTMLReportController:
             sub_links = []
             grid_cards_html = ""
             skip_ids = set()
+            is_decomp_section = sec_name in ("True NMF Decomposition", "Adaptive Peak Selection", "Fixed Gaussian NNLS")
+            last_decomp_subhdr = None
+
+            def _decomp_subhdr_for(it: Dict[str, Any]) -> str:
+                iid = it.get("id", "").lower()
+                itype = (it.get("type") or "").lower()
+                if it.get("kind") == "nmf_group" or "enriched" in iid or "group_recon" in itype:
+                    return "B. Group Differential Analysis & Enriched Features"
+                if any(tok in iid or tok in itype for tok in ("scree", "loadings_pc", "viz_loadings", "pca", "pls", "vip", "mds", "tsne")):
+                    return "C. Dimensionality Reduction"
+                if it.get("kind") == "image":
+                    return "D. Additional Figures"
+                return "A. Spectral Decomposition Overview"
 
             for it in items:
                 item_id = it.get("id", f"item_{total_rendered_figures + 1}")
                 if item_id in skip_ids:
                     continue
+
+                if is_decomp_section:
+                    subhdr = _decomp_subhdr_for(it)
+                    if subhdr != last_decomp_subhdr:
+                        last_decomp_subhdr = subhdr
+                        grid_cards_html += f"""
+                        <div class="grid-card-full" style="background:transparent;border:none;box-shadow:none;padding:6px 2px 2px 2px;margin-top:8px;border-bottom:2px solid #cbd5e1;">
+                            <h3 style="margin:0;font-size:1.05rem;font-weight:700;color:#1e3a8a;letter-spacing:0.01em;">{subhdr}</h3>
+                        </div>
+                        """
 
                 total_rendered_figures += 1
                 card_id = f"card-{item_id}"
@@ -3665,7 +3746,7 @@ class HTMLReportController:
                         sub_links.append(f"<li><a href='#{f_card_id}'>{f_title}</a></li>")
 
                         markov_content = self._format_markov_table_html(it["markov_table_data"])
-                        f_plot_key = f"std_{f_id}" if f"std_{f_id}" in divs else f"sub_{f_id}"
+                        f_plot_key = matching_forest.get("_div_key") or (f"std_{f_id}" if f"std_{f_id}" in divs else f"sub_{f_id}")
                         f_div_html = divs.get(f_plot_key, "")
 
                         grid_cards_html += f"""
@@ -3692,6 +3773,11 @@ class HTMLReportController:
                     or it.get("beta_summary_data") is not None
                     or it.get("alpha_table_data") is not None
                     or it.get("markov_table_data") is not None
+                    or "enriched" in item_id.lower()
+                    or "motifs" in item_id.lower()
+                    or "heatmap" in item_id.lower()
+                    or "reg_matrix" in item_id.lower()
+                    or "group_recon" in (it.get("type") or "").lower()
                     or item_id in ("preproc_despike", "preproc_smooth", "preproc_baseline", "raw_electropherograms", "control_electropherograms", "alignment_overlay", "preproc_norm")
                 )
                 card_class = "grid-card grid-card-full" if is_full_width else "grid-card"
@@ -3799,7 +3885,7 @@ class HTMLReportController:
                     </div>
                     """
                 else:
-                    plot_key = f"std_{item_id}" if f"std_{item_id}" in divs else f"sub_{item_id}"
+                    plot_key = it.get("_div_key") or (f"std_{item_id}" if f"std_{item_id}" in divs else f"sub_{item_id}")
                     div_html = divs.get(plot_key, "")
                     extra_style = " style='display: flex; justify-content: center;'" if is_trajectory else ""
                     interp_html = it.get("interp_html", "")
