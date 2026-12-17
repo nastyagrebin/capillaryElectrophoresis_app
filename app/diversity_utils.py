@@ -475,6 +475,26 @@ class DiversityController:
             self.status,
             pn.layout.Divider(),
             self.table,
+            pn.Card(
+                pn.pane.Markdown(
+                    """
+- **`richness` / `hill_q0`:** Total number of distinct peaks detected in the ROI (ignores peak size). Answers: *"How many distinct peaks are present?"*
+- **`shannon` ($H'$):** Classic entropy of peak abundances; rises when you have more peaks *and* more balanced peak sizes.
+- **`hill_q1` / `shannon_effective` ($\\exp(H')$):** **Effective number of peaks** — how many equal-sized peaks would produce the same Shannon score (e.g., `8.0` means the trace behaves like 8 equally abundant peaks).
+- **`simpson_D`:** Probability that two random units of signal come from the **same** peak (higher = dominated by 1–2 huge peaks).
+- **`gini_simpson` ($1 - D$):** Probability that two random units of signal come from **different** peaks (`0` to `1`; higher = more diverse).
+- **`hill_q2` ($1 / D$):** **Effective number of dominant peaks** — heavily weights the biggest peaks and mostly ignores tiny trace peaks.
+- **`pielou_evenness` ($J$):** How evenly signal is shared across detected peaks (`0` = one massive peak dominates; `1` = all peaks equal).
+- **`total_auc` / `roi_auc`:** Integrated total area across the entire run (`total_auc`) vs. inside your ROI (`roi_auc`).
+- **`continuous_shannon` / `continuous_hill_q1` / `continuous_hill_q2`:** Threshold-free diversity computed directly on the continuous trace inside the ROI (immune to peak-prominence cutoffs; captures broad unresolved humps).
+- **`rao_q` (Rao's Quadratic Entropy):** **Distance-aware / chemical-spread diversity.** Unlike Shannon or Simpson (which treat all peaks as equally different), Rao's $Q$ weights every pair of migration positions by how far apart they migrate in pseudotime ($|t_i - t_j|$). **High `rao_q`** = signal spans wide, chemically distinct migration regions (broad range of sizes/charges); **low `rao_q`** = signal is packed into one narrow migration band or tightly clustered isomers.
+                    """,
+                    sizing_mode="stretch_width",
+                ),
+                title="How to Interpret Alpha Diversity Metrics (Plain-English Guide)",
+                collapsed=True,
+                sizing_mode="stretch_width",
+            ),
             pn.Row(self.csv_name, pn.Spacer(width=12), self.csv_download, pn.Spacer(width=20), self.table_caption, self.table_send_btn, self.table_send_status),
             pn.Row(self.peaks_csv_name, pn.Spacer(width=12), self.peaks_download),
             pn.layout.Divider(),
@@ -483,6 +503,21 @@ class DiversityController:
             pn.Row(self.beta_sample_col, self.beta_group_col, self.beta_strata_col, self.beta_p_order, self.beta_run_btn),
             self.beta_status,
             pn.Row(self.beta_pcoa_pane, self.beta_bary_pane, sizing_mode="stretch_width"),
+            pn.Card(
+                pn.pane.Markdown(
+                    """
+- **Wasserstein Distance (`W1` Earth Mover's / `W2` Quadratic):** Minimum "work" (signal mass × migration-time distance) needed to reshape one sample's trace into another. Degrades smoothly with small alignment shifts and requires zero peak-calling.
+- **PCoA (`PCo1`, `PCo2`, % variance):** 2D map of all pairwise Wasserstein distances. Closer points = more similar overall electropherograms; axis percentages show how much of total cohort dissimilarity each axis captures.
+- **Wasserstein Barycenters:** Optimal-transport group average traces that preserve true peak height and sharpness instead of blurring slightly shifted peaks.
+- **PERMANOVA (`pseudo-F`, `R^2`, `p-value`):** Non-parametric permutation test for group separation in Wasserstein space. **`R^2`** = fraction of total dissimilarity explained by group (e.g., `0.25` = 25%); **`pseudo-F`** = between-group vs. within-group separation ratio; **`p-value`** < `0.05` indicates statistically significant group differences.
+- **Subject Strata:** Restricts permutations *within* each individual subject — essential for longitudinal/repeated-measures studies so repeated samples from the same patient do not inflate significance.
+                    """,
+                    sizing_mode="stretch_width",
+                ),
+                title="How to Interpret Beta Diversity Metrics (Plain-English Guide)",
+                collapsed=True,
+                sizing_mode="stretch_width",
+            ),
             pn.Row(self.beta_csv_download, pn.Spacer(width=12), self.beta_send_btn, self.beta_send_status),
             pn.layout.Divider(),
             pn.pane.Markdown("### Detected Peaks"),

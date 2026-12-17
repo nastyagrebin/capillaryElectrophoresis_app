@@ -1576,7 +1576,7 @@ class HTMLReportController:
             </div>
             """
         return f"""
-        <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:10px;">
             <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:12px 16px;flex:1;min-width:220px;">
                 <div style="font-size:0.78rem;color:#475569;font-weight:700;text-transform:uppercase;margin-bottom:4px;">1D Wasserstein Optimal Transport</div>
                 <div style="font-size:1.08rem;color:#1e293b;font-weight:700;">W<sub>{p_ord}</sub> &nbsp;|&nbsp; {n_samp} Samples &nbsp;|&nbsp; ROI [{roi[0]:.2f}, {roi[1]:.2f}]</div>
@@ -1584,6 +1584,15 @@ class HTMLReportController:
             </div>
             {perm_html}
         </div>
+        <details style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 12px;font-size:0.84rem;color:#334155;">
+            <summary style="cursor:pointer;font-weight:600;color:#1e3a8a;">How to Interpret Beta Diversity Metrics (Plain-English Guide)</summary>
+            <ul style="margin:8px 0 2px 18px;padding:0;line-height:1.55;">
+                <li><strong>Wasserstein Distance (W<sub>1</sub> / W<sub>2</sub>):</strong> Minimum "work" (signal mass &times; migration-time shift) to reshape one sample's trace into another; threshold-free and robust to tiny alignment jitter.</li>
+                <li><strong>PCoA (PCo1, PCo2):</strong> 2D map of pairwise Wasserstein distances. Closer samples have more similar electropherogram profiles; axis percentages indicate variance captured.</li>
+                <li><strong>Wasserstein Barycenters:</strong> Optimal-transport group averages that keep peaks sharp instead of smearing slightly shifted peaks.</li>
+                <li><strong>PERMANOVA (R<sup>2</sup>, pseudo-F, p-value):</strong> Tests whether groups separate significantly in Wasserstein space. <em>R<sup>2</sup></em> = fraction of dissimilarity explained by group; <em>pseudo-F</em> = between- vs. within-group separation; <em>p &lt; 0.05</em> = statistically significant. <em>Subject Strata</em> restricts permutations within each subject for longitudinal data.</li>
+            </ul>
+        </details>
         """
 
     def _get_diag_checkpoint_data(self):
@@ -1809,7 +1818,11 @@ class HTMLReportController:
             "hill_q1": "Hill q1",
             "hill_q2": "Hill q2",
             "total_auc": "Total AUC",
-            "roi_auc": "ROI AUC"
+            "roi_auc": "ROI AUC",
+            "continuous_shannon": "Continuous Shannon",
+            "continuous_hill_q1": "Continuous Hill q1",
+            "continuous_hill_q2": "Continuous Hill q2",
+            "rao_q": "Rao's Quadratic Entropy (Q)",
         }
 
         cols = ["Sample"] + metric_cols
@@ -1853,12 +1866,24 @@ class HTMLReportController:
 
         table_content = f"""
         {summary_header}
-        <div style="overflow-x: auto; max-height: 480px; border: 1px solid #e2e8f0; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); margin-bottom: 16px;">
+        <div style="overflow-x: auto; max-height: 480px; border: 1px solid #e2e8f0; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); margin-bottom: 12px;">
             <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
                 {thead_html}
                 {tbody_html}
             </table>
         </div>
+        <details style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 12px;font-size:0.84rem;color:#334155;margin-bottom:12px;">
+            <summary style="cursor:pointer;font-weight:600;color:#1e3a8a;">How to Interpret Alpha Diversity Metrics (Plain-English Guide)</summary>
+            <ul style="margin:8px 0 2px 18px;padding:0;line-height:1.55;">
+                <li><strong>Richness (S) / Hill q0:</strong> Total number of distinct peaks detected in the ROI (ignores peak size).</li>
+                <li><strong>Shannon (H') &amp; Hill q1 (exp(H')):</strong> Entropy of peak areas. <em>Hill q1</em> is the <strong>effective number of peaks</strong> — how many equal-sized peaks would give the same Shannon score.</li>
+                <li><strong>Simpson (D), Gini-Simpson (1&minus;D) &amp; Hill q2 (1/D):</strong> Dominance-weighted diversity. Higher <em>D</em> means 1&ndash;2 huge peaks dominate; <em>Hill q2</em> is the <strong>effective number of dominant peaks</strong>.</li>
+                <li><strong>Pielou Evenness (J):</strong> Balance of peak sizes from 0 (one peak dominates everything) to 1 (all peaks equal).</li>
+                <li><strong>Total AUC / ROI AUC:</strong> Total integrated signal across the full run vs. inside your ROI window.</li>
+                <li><strong>Continuous Shannon &amp; Continuous Hill (q1, q2):</strong> Threshold-free diversity computed directly on the continuous trace (captures broad unresolved humps with zero peak-calling bias).</li>
+                <li><strong>Rao's Quadratic Entropy (rao_q):</strong> <strong>Distance-aware / chemical-spread diversity.</strong> Weights every pair of migration positions by how far apart they migrate in pseudotime (|t<sub>i</sub> &minus; t<sub>j</sub>|). High <em>rao_q</em> means signal spans broad, chemically distinct migration regions (wide size/charge range); low <em>rao_q</em> means signal is clustered in a narrow migration band or closely spaced isomers.</li>
+            </ul>
+        </details>
         """
         return table_content
 
