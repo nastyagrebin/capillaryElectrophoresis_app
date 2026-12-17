@@ -667,7 +667,13 @@ class HTMLReportController:
 
         # ---------------- 3. NMF Group Statistics (By Categorical Variable) ----------------
         self.metadata_status_md = pn.pane.Markdown("", sizing_mode="stretch_width")
-        self.metadata_var_select = pn.widgets.Select(name="Select Categorical Variable", options=[], width=260)
+        self.metadata_var_select = pn.widgets.Select(name="Select Categorical Variable", options=[], width=240)
+        self.nmf_group_mode_select = pn.widgets.Select(
+            name="Decomposition Method",
+            options=["Auto (Active)", "True NMF Decomposition", "Adaptive Peak Selection", "Fixed Gaussian NNLS"],
+            value="Auto (Active)",
+            width=220,
+        )
         self.add_category_btn = pn.widgets.Button(name="Add Variable Section", button_type="primary", width=170)
         self.add_category_btn.on_click(lambda _: self._on_add_category_section())
         self.nmf_group_sections_container = pn.Column(sizing_mode="stretch_width")
@@ -693,6 +699,18 @@ class HTMLReportController:
         )
 
         # 4C: Dimensionality Reduction Custom Plots (PCA, PLS-DA, MDS, t-SNE)
+        self.viz_decomp_section = pn.widgets.Select(
+            name="Target Decomposition Section",
+            options=[
+                "Auto (Detect from Features)",
+                "True NMF Decomposition",
+                "Adaptive Peak Selection",
+                "Fixed Gaussian NNLS",
+                "Dimensionality Reduction",
+            ],
+            value="Auto (Detect from Features)",
+            width=230,
+        )
         self.viz_plot_method = pn.widgets.Select(name="Method", options=["PCA", "PLS-DA", "MDS", "t-SNE"], value="PCA", width=130)
         self.viz_color_source = pn.widgets.Select(name="Color Source", options=["Metadata Variable", "Diversity Metric"], value="Metadata Variable", width=160)
         self.viz_color_var = pn.widgets.Select(name="Color By Variable / Metric", options=[], width=220)
@@ -752,14 +770,17 @@ class HTMLReportController:
                 "Raw Data & QC",
                 "Preprocessing",
                 "Alignment & Anchors",
-                "Alpha Diversity Analysis",
+                "Alpha & Beta Diversity",
+                "Dataset Quality & Diagnostic Checkpoint",
+                "True NMF Decomposition",
+                "Adaptive Peak Selection",
+                "Fixed Gaussian NNLS",
                 "Dimensionality Reduction",
-                "NMF Decomposition",
                 "Time Series & Transitions",
                 "Miscellaneous Analysis"
             ],
             value="Raw Data & QC",
-            width=260
+            width=280
         )
         self.image_caption_input = pn.widgets.TextInput(name="Caption / Notes (Optional)", value="", sizing_mode="stretch_width")
         self.add_image_btn = pn.widgets.Button(name="Add Uploaded Image", button_type="success", width=170)
@@ -831,7 +852,7 @@ class HTMLReportController:
                 "NMF Decomposition section of the exported HTML report."
             ),
             self.metadata_status_md,
-            pn.Row(self.metadata_var_select, self.add_category_btn, align="end"),
+            pn.Row(self.metadata_var_select, self.nmf_group_mode_select, self.add_category_btn, align="end"),
             self.nmf_group_sections_container,
             pn.layout.Divider(),
 
@@ -849,7 +870,7 @@ class HTMLReportController:
                     self.add_alpha_peak_btn
                 )),
                 ("Dimensionality Reduction", pn.Column(
-                    pn.Row(self.viz_plot_method, self.viz_color_source, self.viz_color_var, self.viz_color_mode),
+                    pn.Row(self.viz_decomp_section, self.viz_plot_method, self.viz_color_source, self.viz_color_var, self.viz_color_mode),
                     pn.Row(self.viz_pca_x, self.viz_pca_y, self.viz_pls_x, self.viz_pls_y, self.viz_mds_metric, self.viz_tsne_metric, self.viz_tsne_perp),
                     pn.Row(self.viz_plot_title, self.viz_plot_caption),
                     self.add_viz_plot_btn
@@ -917,6 +938,13 @@ class HTMLReportController:
                 "getter": lambda offset=None: self._get_plot_controls(offset=offset),
                 "has_offset": True,
                 "get_offset": lambda: getattr(getattr(self.controllers.get("state"), "control_offset_slider", None), "value", 0.0),
+                "default_selected": True
+            },
+            {
+                "id": "controls_qc_table",
+                "category": "Raw Data & QC",
+                "default_title": "Controls QC Drift Table (RT Drift, FWHM, AUC, SNR)",
+                "getter": lambda: self._get_controls_qc_table(),
                 "default_selected": True
             },
             {
@@ -990,37 +1018,101 @@ class HTMLReportController:
                 "get_offset": lambda: getattr(getattr(self.controllers.get("alignment"), "aligned_offset_slider", None), "value", 0.0),
                 "default_selected": True
             },
-            # NMF Decomposition (Basis Regression Matrix moved here as requested)
-            {
-                "id": "nmf_recon",
-                "category": "NMF Decomposition",
-                "default_title": "NMF Overall Sample Reconstruction",
-                "getter": lambda: self._get_plot_nmf_recon(),
-                "default_selected": True
-            },
-            {
-                "id": "nmf_heatmap",
-                "category": "NMF Decomposition",
-                "default_title": "NMF Loadings Heatmap",
-                "getter": lambda: self._get_plot_nmf_heatmap(),
-                "default_selected": True
-            },
-            {
-                "id": "nmf_reg_matrix",
-                "category": "NMF Decomposition",
-                "default_title": "NMF Basis Regression Matrix",
-                "getter": lambda: self._get_plot_nmf_reg_matrix(),
-                "default_selected": True
-            },
-            # Alpha Diversity
+            # Alpha & Beta Diversity
             {
                 "id": "alpha_div_table",
-                "category": "Alpha Diversity",
+                "category": "Alpha & Beta Diversity",
                 "default_title": "Alpha Diversity Metrics Table",
                 "getter": lambda: self._get_alpha_div_table(),
                 "default_selected": True
             },
-            # Dimensionality Reduction
+            {
+                "id": "beta_div_summary",
+                "category": "Alpha & Beta Diversity",
+                "default_title": "Beta Diversity — PERMANOVA & Wasserstein Summary",
+                "getter": lambda: self._get_beta_div_summary(),
+                "default_selected": True
+            },
+            {
+                "id": "beta_div_pcoa",
+                "category": "Alpha & Beta Diversity",
+                "default_title": "Beta Diversity — 1D Wasserstein PCoA",
+                "getter": lambda: self._get_beta_div_pcoa(),
+                "default_selected": True
+            },
+            {
+                "id": "beta_div_barycenters",
+                "category": "Alpha & Beta Diversity",
+                "default_title": "Beta Diversity — Wasserstein Barycenters",
+                "getter": lambda: self._get_beta_div_barycenters(),
+                "default_selected": True
+            },
+            # Single Diagnostic Checkpoint right after Alpha Diversity
+            {
+                "id": "diag_checkpoint",
+                "category": "Dataset Quality & Diagnostic Checkpoint",
+                "default_title": "Dataset Quality & Diversity Diagnostic Checkpoint (Auto-Generated)",
+                "getter": lambda: self._get_diag_checkpoint_data(),
+                "default_selected": True
+            },
+            # Separate Decomposition Sections: True NMF, Adaptive Peak Selection, Fixed Gaussian NNLS
+            {
+                "id": "nmf_true_motifs",
+                "category": "True NMF Decomposition",
+                "default_title": "True NMF — Learned Spectral Motifs (H)",
+                "getter": lambda: self._get_mode_plot("true_nmf", "motifs"),
+                "default_selected": True
+            },
+            {
+                "id": "nmf_true_heatmap",
+                "category": "True NMF Decomposition",
+                "default_title": "True NMF — Loadings Heatmap",
+                "getter": lambda: self._get_mode_plot("true_nmf", "heatmap"),
+                "default_selected": True
+            },
+            {
+                "id": "nmf_true_recon",
+                "category": "True NMF Decomposition",
+                "default_title": "True NMF — Sample Reconstruction",
+                "getter": lambda: self._get_mode_plot("true_nmf", "recon"),
+                "default_selected": True
+            },
+            {
+                "id": "nmf_peaks_heatmap",
+                "category": "Adaptive Peak Selection",
+                "default_title": "Adaptive Peak Selection — Loadings Heatmap",
+                "getter": lambda: self._get_mode_plot("consensus_peaks", "heatmap"),
+                "default_selected": True
+            },
+            {
+                "id": "nmf_peaks_recon",
+                "category": "Adaptive Peak Selection",
+                "default_title": "Adaptive Peak Selection — Sample Reconstruction",
+                "getter": lambda: self._get_mode_plot("consensus_peaks", "recon"),
+                "default_selected": True
+            },
+            {
+                "id": "nmf_nnls_heatmap",
+                "category": "Fixed Gaussian NNLS",
+                "default_title": "Fixed Gaussian NNLS — Loadings Heatmap",
+                "getter": lambda: self._get_mode_plot("fixed_nnls", "heatmap"),
+                "default_selected": True
+            },
+            {
+                "id": "nmf_nnls_recon",
+                "category": "Fixed Gaussian NNLS",
+                "default_title": "Fixed Gaussian NNLS — Sample Reconstruction",
+                "getter": lambda: self._get_mode_plot("fixed_nnls", "recon"),
+                "default_selected": True
+            },
+            {
+                "id": "nmf_reg_matrix",
+                "category": "Fixed Gaussian NNLS",
+                "default_title": "Decomposition Feature Regression Matrix",
+                "getter": lambda: self._get_plot_nmf_reg_matrix(),
+                "default_selected": False
+            },
+            # General Dimensionality Reduction (auto-routed to active decomposition mode if detected)
             {
                 "id": "viz_scree",
                 "category": "Dimensionality Reduction",
@@ -1083,6 +1175,57 @@ class HTMLReportController:
         if fig is None:
             fig = extract_bokeh_figure(getattr(state, "control_plot_pane", None))
         return fig
+
+    def _get_controls_qc_table(self):
+        state = self.controllers.get("state")
+        if not state:
+            return None
+        df = getattr(state, "control_qc_df", None)
+        if df is None or (hasattr(df, "empty") and df.empty):
+            # Try computing on the fly if control samples exist
+            ctrl_samples = getattr(state, "control_converted_by_sample", None)
+            if ctrl_samples:
+                try:
+                    import CEtools as cet
+                    df = cet.compute_controls_qc_summary(ctrl_samples)
+                    state.control_qc_df = df.copy()
+                except Exception:
+                    return None
+        if df is None or (hasattr(df, "empty") and df.empty):
+            return None
+        return {"type": "controls_qc_table", "qc_df": df.copy()}
+
+    def _format_controls_qc_html(self, qc_data: Dict[str, Any]) -> str:
+        df = qc_data.get("qc_df")
+        if df is None or df.empty:
+            return "<p style='color:#64748b;font-style:italic;'>No controls QC data available.</p>"
+        cols = list(df.columns)
+        th_cells = [
+            f"<th style='padding:10px 14px;font-weight:600;text-align:{'left' if i == 0 else 'right'};border-bottom:2px solid #cbd5e1;background:#f8fafc;color:#334155;'>{c}</th>"
+            for i, c in enumerate(cols)
+        ]
+        tr_rows = []
+        for r_idx, (_, row) in enumerate(df.iterrows()):
+            bg = "#ffffff" if r_idx % 2 == 0 else "#f8fafc"
+            tds = []
+            for i, c in enumerate(cols):
+                v = row[c]
+                align = "left" if i == 0 else "right"
+                if i == 0:
+                    vs, st = str(v), "font-weight:600;color:#1e293b;"
+                elif pd.isna(v):
+                    vs, st = "N/A", "color:#94a3b8;"
+                elif isinstance(v, (int, float, np.floating, np.integer)):
+                    vs, st = f"{float(v):.4f}", "color:#334155;"
+                else:
+                    vs, st = str(v), "color:#334155;"
+                tds.append(f"<td style='padding:8px 14px;text-align:{align};border-bottom:1px solid #e2e8f0;{st}'>{vs}</td>")
+            tr_rows.append(f"<tr style='background:{bg};'>{''.join(tds)}</tr>")
+        return (
+            "<div style='overflow-x:auto;max-height:420px;border:1px solid #e2e8f0;border-radius:6px;'>"
+            f"<table style='width:100%;border-collapse:collapse;font-size:0.88rem;'><thead><tr>{''.join(th_cells)}</tr></thead>"
+            f"<tbody>{''.join(tr_rows)}</tbody></table></div>"
+        )
 
     def _get_snr_data(self):
         ctrl = self.controllers.get("snr")
@@ -1327,6 +1470,196 @@ class HTMLReportController:
             return common_plot.plot_multi(al_s, title="Aligned Chromatograms", xlab="pseudotime", ylab="intensity (asinh)" if ash else "intensity (raw)", offset=off, asinh=ash, line_width=2)
         return fig
 
+    def _get_mode_plot(self, mode_key: str, kind: str):
+        ctrl = self.controllers.get("nmf")
+        if not ctrl:
+            return None
+        res_map = getattr(ctrl, "results_by_mode", {}) or {}
+        if mode_key in res_map:
+            entry = res_map[mode_key]
+            if kind == "motifs":
+                return entry.get("motifs_fig")
+            if kind == "heatmap":
+                return entry.get("heatmap_fig")
+            if kind == "recon":
+                return entry.get("recon_fig")
+        # Fallback to live active mode if it matches
+        active_mode = (getattr(ctrl, "basis_info", None) or {}).get("mode", "fixed_nnls")
+        if active_mode == mode_key:
+            if kind == "motifs":
+                return getattr(ctrl, "last_motifs_fig", None) or extract_bokeh_figure(getattr(ctrl, "motifs_pane", None))
+            if kind == "heatmap":
+                return self._get_plot_nmf_heatmap()
+            if kind == "recon":
+                return self._get_plot_nmf_recon()
+        return None
+
+    def _get_beta_div_pcoa(self):
+        ctrl = self.controllers.get("diversity")
+        if not ctrl:
+            return None
+        return getattr(ctrl, "last_beta_pcoa_fig", None) or extract_bokeh_figure(getattr(ctrl, "beta_pcoa_pane", None))
+
+    def _get_beta_div_barycenters(self):
+        ctrl = self.controllers.get("diversity")
+        if not ctrl:
+            return None
+        return getattr(ctrl, "last_beta_bary_fig", None) or extract_bokeh_figure(getattr(ctrl, "beta_bary_pane", None))
+
+    def _get_beta_div_summary(self):
+        ctrl = self.controllers.get("diversity")
+        if not ctrl:
+            return None
+        bs = getattr(ctrl, "beta_summary", None)
+        if not bs:
+            return None
+        return {"type": "beta_summary", **bs}
+
+    def _format_beta_summary_html(self, bs: Dict[str, Any]) -> str:
+        p_ord = bs.get("p_order", 1)
+        n_samp = bs.get("n_samples", 0)
+        gcol = bs.get("group_col") or "None (unsupervised)"
+        scol = bs.get("strata_col") or "None"
+        roi = bs.get("roi", (0.0, 1.0))
+        v1, v2 = bs.get("pcoa_var_exp", (0.0, 0.0))
+        perm = bs.get("permanova")
+        perm_html = ""
+        if isinstance(perm, dict):
+            perm_html = f"""
+            <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:12px 16px;flex:1;min-width:240px;">
+                <div style="font-size:0.78rem;color:#1e40af;font-weight:700;text-transform:uppercase;margin-bottom:4px;">PERMANOVA ({gcol})</div>
+                <div style="font-size:1.08rem;color:#1e3a8a;font-weight:700;">pseudo-F = {perm.get('pseudo_F', float('nan')):.3f} &nbsp;|&nbsp; R<sup>2</sup> = {perm.get('R2', float('nan')):.3f} &nbsp;|&nbsp; p = {perm.get('p_value', float('nan')):.4f}</div>
+                <div style="font-size:0.8rem;color:#3b82f6;margin-top:4px;">Subject Strata: {scol}</div>
+            </div>
+            """
+        return f"""
+        <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px;">
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:12px 16px;flex:1;min-width:220px;">
+                <div style="font-size:0.78rem;color:#475569;font-weight:700;text-transform:uppercase;margin-bottom:4px;">1D Wasserstein Optimal Transport</div>
+                <div style="font-size:1.08rem;color:#1e293b;font-weight:700;">W<sub>{p_ord}</sub> &nbsp;|&nbsp; {n_samp} Samples &nbsp;|&nbsp; ROI [{roi[0]:.2f}, {roi[1]:.2f}]</div>
+                <div style="font-size:0.8rem;color:#64748b;margin-top:4px;">PCoA Variance Explained: PCo1 = {v1:.1f}%, PCo2 = {v2:.1f}%</div>
+            </div>
+            {perm_html}
+        </div>
+        """
+
+    def _get_diag_checkpoint_data(self):
+        div_ctrl = self.controllers.get("diversity")
+        if not div_ctrl:
+            return None
+        df = getattr(div_ctrl, "metrics_df", None)
+        if df is None or (hasattr(df, "empty") and df.empty) or len(df) < 3:
+            return None
+        return {"type": "diag_checkpoint", "metrics_df": df.copy()}
+
+    def _build_diagnostic_checkpoint_items(self, metrics_df: pd.DataFrame) -> List[Dict[str, Any]]:
+        """Auto-generate core V3 diagnostic Bokeh plots + biologist interpretation cards."""
+        from scipy import stats as _st
+        df = metrics_df.copy()
+        sids = [str(i) for i in df.index]
+        items: List[Dict[str, Any]] = []
+
+        def _scatter(xv, yv, ids, xl, yl, title, diag=False, trend=False):
+            p = bkp.figure(
+                width=520, height=340, title=title,
+                x_axis_label=xl, y_axis_label=yl,
+                tools="pan,wheel_zoom,box_zoom,reset,save", active_scroll=None,
+            )
+            src = bokeh.models.ColumnDataSource(dict(x=xv, y=yv, sample=ids))
+            r = p.circle("x", "y", source=src, size=7, fill_color="#2563eb", fill_alpha=0.8, line_color="#1e293b", line_width=0.5)
+            if diag and len(xv):
+                hi = float(max(np.max(xv), np.max(yv)))
+                p.line([0.0, hi], [0.0, hi], line_color="#64748b", line_dash="dashed", line_width=1.4)
+            if trend and len(xv) >= 3:
+                try:
+                    sl, ic, _, _, _ = _st.linregress(xv, yv)
+                    xs_l = np.linspace(float(np.min(xv)), float(np.max(xv)), 40)
+                    p.line(xs_l, sl * xs_l + ic, line_color="#dc2626", line_dash="dashed", line_width=1.5)
+                except Exception:
+                    pass
+            p.add_tools(bokeh.models.HoverTool(renderers=[r], tooltips=[("Sample", "@sample"), (xl, "@x{0.000}"), (yl, "@y{0.000}")]))
+            return p
+
+        def _pair(cx, cy):
+            if cx not in df.columns or cy not in df.columns:
+                return None
+            xs = pd.to_numeric(df[cx], errors="coerce")
+            ys = pd.to_numeric(df[cy], errors="coerce")
+            m = xs.notna() & ys.notna() & np.isfinite(xs) & np.isfinite(ys)
+            idx = np.where(m.to_numpy())[0]
+            if len(idx) < 3:
+                return None
+            return xs.iloc[idx].to_numpy(float), ys.iloc[idx].to_numpy(float), [sids[i] for i in idx]
+
+        def _card_html(level: str, heading: str, text: str) -> str:
+            pal = {
+                "ok": ("#f0fdf4", "#16a34a", "#14532d"),
+                "warn": ("#fffbeb", "#d97706", "#78350f"),
+                "insight": ("#eff6ff", "#2563eb", "#1e3a8a"),
+            }
+            bg, bd, fg = pal.get(level, pal["insight"])
+            return f"<div style='background:{bg};border-left:4px solid {bd};padding:9px 12px;border-radius:4px;color:{fg};font-size:0.86rem;margin-top:8px;'><strong>{heading}</strong><br/>{text}</div>"
+
+        # 1. In-ROI Signal Depth vs Richness
+        depth_col = "roi_auc" if "roi_auc" in df.columns else "total_auc"
+        p1 = _pair(depth_col, "richness")
+        if p1:
+            xv, yv, ids = p1
+            rho, pv = _st.spearmanr(xv, yv)
+            fig = _scatter(xv, yv, ids, f"{depth_col} (In-ROI Signal)", "Peak Richness", f"In-ROI Signal Depth vs. Richness (rho={rho:.2f})", trend=True)
+            if np.isfinite(rho) and abs(rho) > 0.4 and pv < 0.05:
+                interp = _card_html("warn", f"Potential In-ROI Signal-Depth Bias (rho={rho:.2f}, p={pv:.2e})",
+                    "Peak count tracks in-ROI signal intensity. Consider snr_adaptive prominence, PQN normalization, or continuous_shannon.")
+            else:
+                interp = _card_html("ok", f"Minimal In-ROI Signal-Depth Bias (rho={rho:.2f}, p={pv:.2e})",
+                    "Detected peak count is largely independent of in-ROI signal depth.")
+            items.append({"id": "diag_ckpt_depth", "title": "Signal Depth vs. Richness (roi_auc)", "figure": fig, "interp_html": interp})
+
+        # 2. Dominance Skew (hill_q1 vs richness)
+        p2 = _pair("richness", "hill_q1")
+        if p2:
+            xv, yv, ids = p2
+            med_r = float(np.nanmedian(np.where(xv > 0, yv / xv, np.nan)))
+            fig = _scatter(xv, yv, ids, "Peak Count (Richness)", "Effective Diversity (Hill q=1)", f"Dominance Skew: Hill q1 vs. Richness (ratio={med_r:.2f})", diag=True)
+            if med_r < 0.35:
+                interp = _card_html("insight", f"Strong Single-Peak Dominance (Median Hill q1 / Richness = {med_r:.2f})",
+                    "1-2 massive peaks account for most area. Compare with Square-Root (Hellinger) abundance transform to see minor-peak biology.")
+            else:
+                interp = _card_html("ok", f"Balanced Peak Abundances (Median Hill q1 / Richness = {med_r:.2f})",
+                    "Peak areas are reasonably distributed across detected peaks.")
+            items.append({"id": "diag_ckpt_dominance", "title": "Dominance Skew (Hill q1 vs. Richness)", "figure": fig, "interp_html": interp})
+
+        # 3. Peak vs Continuous Concordance
+        c_col = "continuous_shannon" if "continuous_shannon" in df.columns else "continuous_hill_q1"
+        p3 = _pair("shannon", c_col)
+        if p3:
+            xv, yv, ids = p3
+            rho, pv = _st.spearmanr(xv, yv)
+            fig = _scatter(xv, yv, ids, "Peak Shannon", c_col, f"Peak vs. Continuous Diversity (rho={rho:.2f})", trend=True)
+            if np.isfinite(rho) and rho >= 0.6 and pv < 0.05:
+                interp = _card_html("ok", f"Strong Concordance (rho={rho:.2f}, p={pv:.2e})",
+                    "Peak-based and threshold-free continuous diversity agree strongly; conclusions are robust to peak thresholds.")
+            else:
+                interp = _card_html("insight", f"Complementary Peak vs. Continuous Signals (rho={rho:.2f}, p={pv:.2e})",
+                    "Discrete peaks and broad unresolved humps carry distinct signals—report both shannon and continuous_shannon.")
+            items.append({"id": "diag_ckpt_concordance", "title": "Peak vs. Continuous Diversity Concordance", "figure": fig, "interp_html": interp})
+
+        # 4. Rare vs Dominant Peaks (hill_q1 vs hill_q2)
+        p4 = _pair("hill_q1", "hill_q2")
+        if p4:
+            xv, yv, ids = p4
+            rho, pv = _st.spearmanr(xv, yv)
+            fig = _scatter(xv, yv, ids, "Hill q=1 (Shannon)", "Hill q=2 (Simpson)", f"Rare vs. Dominant Peaks (rho={rho:.2f})", diag=True, trend=True)
+            if np.isfinite(rho) and rho >= 0.90 and pv < 0.05:
+                interp = _card_html("insight", f"Consistent Across Rare & Dominant Peaks (rho={rho:.2f})",
+                    "Hill q1 and q2 are nearly redundant here—reporting one (e.g., hill_q1) avoids redundant tests.")
+            else:
+                interp = _card_html("insight", f"Minor Peaks Diverge from Dominant Peaks (rho={rho:.2f})",
+                    "Reporting both hill_q1 (minor-peak sensitive) and hill_q2 (dominant-peak sensitive) reveals two distinct layers.")
+            items.append({"id": "diag_ckpt_q1_q2", "title": "Diversity Structure: Rare vs. Dominant Peaks", "figure": fig, "interp_html": interp})
+
+        return items
+
     def _get_plot_nmf_recon(self):
         ctrl = self.controllers.get("nmf")
         if not ctrl:
@@ -1379,43 +1712,6 @@ class HTMLReportController:
             figs = find_all_bokeh_figures(getattr(ctrl, "basis_reg_container", None))
             if figs:
                 return figs[0]
-
-        # Generate on demand from H_df if not yet generated
-        H_df, _, _, _ = self._get_nmf_and_meta_data()
-        if H_df is not None and not H_df.empty:
-            cols = [c for c in H_df.columns if c not in ["Unnamed: 0", "_sid", "sample", "sample_id"]]
-            if len(cols) >= 2:
-                data = []
-                for i, v1 in enumerate(cols):
-                    for j, v2 in enumerate(cols):
-                        if i > j:
-                            df_pair = H_df[[v1, v2]].dropna()
-                            if len(df_pair) < 3:
-                                data.append({'var1': i+1, 'var2': j+1, 'name1': v1, 'name2': v2, 'r': np.nan, 'p': np.nan})
-                                continue
-                            try:
-                                res = linregress(df_pair[v2], df_pair[v1])
-                                data.append({'var1': i+1, 'var2': j+1, 'name1': v1, 'name2': v2, 'r': res.rvalue, 'p': res.pvalue})
-                            except Exception:
-                                data.append({'var1': i+1, 'var2': j+1, 'name1': v1, 'name2': v2, 'r': np.nan, 'p': np.nan})
-                plot_df = pd.DataFrame(data)
-                cmap = bokeh.models.LinearColorMapper(palette=common_plot.get_divergent_palette(256), low=-1.0, high=1.0, nan_color="lightgray")
-                min_var, max_var = 1, len(cols)
-                p = bkp.figure(
-                    title="Basis Regression Matrix (r-value)",
-                    x_range=(0.5, max_var - 0.5), y_range=(max_var + 0.5, 1.5),
-                    x_axis_location="above", width=850, height=600,
-                    x_axis_label="Basis #", y_axis_label="Basis #",
-                    tools="hover,save,pan,wheel_zoom,box_zoom,reset", toolbar_location="right"
-                )
-                p.rect(x="var2", y="var1", width=1, height=1, source=plot_df,
-                       line_color=None, fill_color={"field": "r", "transform": cmap})
-                hover = p.select_one(bokeh.models.HoverTool)
-                if hover:
-                    hover.tooltips = [("Pair", "@name1 vs @name2"), ("r", "@r{0.000}"), ("p-value", "@p{0.00e-0}")]
-                cbar = bokeh.models.ColorBar(color_mapper=cmap, width=8, location=(0,0))
-                p.add_layout(cbar, 'right')
-                return p
         return None
 
     def _get_alpha_div_table(self):
@@ -2057,20 +2353,21 @@ class HTMLReportController:
         if not col_name:
             self.report_status.object = _warn("Please select a categorical variable to add.")
             return
-        self._add_category_section(col_name)
+        mode_label = self.nmf_group_mode_select.value or "Auto (Active)"
+        self._add_category_section(col_name, mode_label=mode_label)
 
-    def _add_category_section(self, col_name: str):
+    def _add_category_section(self, col_name: str, mode_label: str = "Auto (Active)"):
         for s in self.nmf_group_sections:
-            if s["col_name"] == col_name:
-                self.report_status.object = _warn(f"Variable '{col_name}' is already added to NMF Group Statistics.")
+            if s["col_name"] == col_name and s.get("mode_label", "Auto (Active)") == mode_label:
+                self.report_status.object = _warn(f"Variable '{col_name}' ({mode_label}) is already added to NMF Group Statistics.")
                 return
 
         include_recon = pn.widgets.Checkbox(name="Sample Reconstruction by Group (asinh)", value=True, width=320)
-        include_sig = pn.widgets.Checkbox(name="NMF Basis Significance Plot (q-value)", value=True, width=320)
-        include_pval = pn.widgets.Checkbox(name="NMF Basis Significance Plot (p-value)", value=False, width=320)
-        include_loadings = pn.widgets.Checkbox(name="Include Basis Loadings", value=False, width=200)
+        include_sig = pn.widgets.Checkbox(name="Feature Significance Plot (q-value)", value=True, width=320)
+        include_pval = pn.widgets.Checkbox(name="Feature Significance Plot (p-value)", value=False, width=320)
+        include_loadings = pn.widgets.Checkbox(name="Include Feature Loadings", value=False, width=200)
         loadings_basis_mode = pn.widgets.Select(
-            name="Basis Loadings Selection",
+            name="Feature Loadings Selection",
             options=["Most Significant Basis", "Top 3 Bases", "All Bases"],
             value="Most Significant Basis",
             width=210,
@@ -2078,7 +2375,7 @@ class HTMLReportController:
         )
         custom_title = pn.widgets.TextInput(
             name="Section Title",
-            value=f"NMF Group Analysis: {col_name}",
+            value=f"Group Analysis: {col_name}" if mode_label == "Auto (Active)" else f"{mode_label} — Group Analysis: {col_name}",
             sizing_mode="stretch_width"
         )
 
@@ -2088,6 +2385,7 @@ class HTMLReportController:
 
         entry = {
             "col_name": col_name,
+            "mode_label": mode_label,
             "include_recon": include_recon,
             "include_sig": include_sig,
             "include_pval": include_pval,
@@ -2250,17 +2548,24 @@ class HTMLReportController:
             safe_method = re.sub(r'[^a-zA-Z0-9_]', '_', method.lower())
             item_id = f"sub_viz_{safe_method}_{len(self.additional_pipeline_plots)}"
             c_desc = f"{color_var} ({color_mode})" if color_var else "default"
+            target_sec = self.viz_decomp_section.value or "Auto (Detect from Features)"
+            if target_sec.startswith("Auto"):
+                viz_ctrl = self.controllers.get("viz")
+                if viz_ctrl and hasattr(viz_ctrl, "_detect_decomp_section"):
+                    _, target_sec = viz_ctrl._detect_decomp_section()
+                else:
+                    target_sec = "Dimensionality Reduction"
             self.additional_pipeline_plots.append({
                 "id": item_id,
                 "type": "viz_plot",
-                "category": "Dimensionality Reduction",
+                "category": target_sec,
                 "title": title,
                 "caption": caption,
                 "figure": fig,
-                "details": f"{method} colored by {c_desc}"
+                "details": f"{method} colored by {c_desc} -> {target_sec}"
             })
             self._render_additional_plots_list()
-            self.report_status.object = _ok(f"Added {method} plot to report.")
+            self.report_status.object = _ok(f"Added {method} plot to report ({target_sec}).")
         except Exception as e:
             self.report_status.object = _warn(f"Failed to generate {method} plot: {e}")
 
@@ -2739,6 +3044,35 @@ class HTMLReportController:
                                 "figure": None,
                                 "caption": user_caption
                             })
+                        elif isinstance(res, dict) and res.get("type") == "controls_qc_table":
+                            selected_standard_plots.append({
+                                "id": pid,
+                                "category": item["category"],
+                                "title": item["default_title"],
+                                "controls_qc_data": res,
+                                "figure": None,
+                                "caption": user_caption
+                            })
+                        elif isinstance(res, dict) and res.get("type") == "beta_summary":
+                            selected_standard_plots.append({
+                                "id": pid,
+                                "category": item["category"],
+                                "title": item["default_title"],
+                                "beta_summary_data": res,
+                                "figure": None,
+                                "caption": user_caption
+                            })
+                        elif isinstance(res, dict) and res.get("type") == "diag_checkpoint":
+                            ckpt_items = self._build_diagnostic_checkpoint_items(res["metrics_df"])
+                            for ci in ckpt_items:
+                                selected_standard_plots.append({
+                                    "id": ci["id"],
+                                    "category": "Dataset Quality & Diagnostic Checkpoint",
+                                    "title": ci["title"],
+                                    "figure": ci["figure"],
+                                    "interp_html": ci.get("interp_html", ""),
+                                    "caption": user_caption,
+                                })
                         elif isinstance(res, dict) and res.get("type") == "alpha_table":
                             selected_standard_plots.append({
                                 "id": pid,
@@ -2764,32 +3098,59 @@ class HTMLReportController:
                                 "caption": user_caption
                             })
 
-        # 2. Collect nested NMF Group Statistics
+        # 2. Collect nested NMF Group Statistics (supporting per-decomposition mode)
         selected_nmf_groups = []
-        H_df, metadata_df, sample_col, roi_range = self._get_nmf_and_meta_data()
+        H_df_default, metadata_df, sample_col, roi_range_default = self._get_nmf_and_meta_data()
+        nmf_ctrl_ref = self.controllers.get("nmf")
+        res_by_mode = getattr(nmf_ctrl_ref, "results_by_mode", {}) if nmf_ctrl_ref else {}
+        label_to_mode = {
+            "True NMF Decomposition": "true_nmf",
+            "Adaptive Peak Selection": "consensus_peaks",
+            "Fixed Gaussian NNLS": "fixed_nnls",
+        }
+        mode_to_label = {v: k for k, v in label_to_mode.items()}
 
         for g_sec in self.nmf_group_sections:
             col_name = g_sec["col_name"]
+            mode_label = g_sec.get("mode_label", "Auto (Active)")
             inc_recon = g_sec["include_recon"].value
             inc_sig = g_sec["include_sig"].value
             inc_pval = g_sec["include_pval"].value
             inc_loadings = g_sec["include_loadings"].value
             loadings_mode = g_sec["loadings_basis_mode"].value
-            title_text = g_sec["custom_title"].value or f"NMF Group Analysis: {col_name}"
+            title_text = g_sec["custom_title"].value or f"Group Analysis: {col_name}"
 
             if not (inc_recon or inc_sig or inc_pval or inc_loadings):
                 continue
 
-            if metadata_df is None or H_df is None:
+            if metadata_df is None:
                 continue
+
+            target_mode_key = label_to_mode.get(mode_label)
+            if target_mode_key and target_mode_key in res_by_mode:
+                H_use = res_by_mode[target_mode_key]["H_df"]
+                roi_use = res_by_mode[target_mode_key].get("roi", roi_range_default)
+                target_section = mode_label
+            else:
+                H_use = H_df_default
+                roi_use = roi_range_default
+                if H_use is None:
+                    continue
+                bcols = [str(c) for c in H_use.columns if c not in ("Unnamed: 0", "_sid", "sample", "sample_id")]
+                if bcols and all(c.startswith("motif_") for c in bcols):
+                    target_section = "True NMF Decomposition"
+                elif bcols and all(c.startswith("peak_") for c in bcols):
+                    target_section = "Adaptive Peak Selection"
+                else:
+                    target_section = "Fixed Gaussian NNLS"
 
             try:
                 g_figs = compute_nmf_group_figures(
                     metadata_df=metadata_df,
-                    nmf_loadings_df=H_df,
+                    nmf_loadings_df=H_use,
                     group_col=col_name,
                     meta_sample_col=sample_col,
-                    roi_range=roi_range,
+                    roi_range=roi_use,
                     include_recon=inc_recon,
                     include_sig=inc_sig,
                     include_pval=inc_pval,
@@ -2799,6 +3160,7 @@ class HTMLReportController:
                 selected_nmf_groups.append({
                     "col_name": col_name,
                     "title": title_text,
+                    "target_section": target_section,
                     "groups": g_figs.get("groups", []),
                     "recon_fig": g_figs.get("recon_fig"),
                     "sig_fig": g_figs.get("sig_fig"),
@@ -2806,15 +3168,16 @@ class HTMLReportController:
                     "jitter_figs": g_figs.get("jitter_figs", {})
                 })
             except Exception as e:
-                # Log error and continue
                 print(f"[HTML Report] Error computing NMF stats for '{col_name}': {e}")
 
-        # Sync any plots sent from pipeline tabs (Misc, Viz, Diversity, TimeSeries)
+        # Sync any plots sent from pipeline tabs (Misc, Viz, Diversity, TimeSeries, NMF, NMF Meta)
         for ctrl_name, cat_default in [
             ("misc", "Miscellaneous Analyses"),
             ("viz", "Dimensionality Reduction"),
-            ("diversity", "Alpha Diversity"),
-            ("timeseries", "Time Series & Pseudotime")
+            ("diversity", "Alpha & Beta Diversity"),
+            ("timeseries", "Time Series & Pseudotime"),
+            ("nmf", "True NMF Decomposition"),
+            ("nmf_meta", "True NMF Decomposition"),
         ]:
             ctrl = self.controllers.get(ctrl_name)
             if ctrl and hasattr(ctrl, "html_plots"):
@@ -2845,6 +3208,12 @@ class HTMLReportController:
                 p_cat = sp.get("category")
                 if p_cat in [
                     "Alpha Diversity",
+                    "Alpha & Beta Diversity",
+                    "Beta Diversity (Wasserstein)",
+                    "Dataset Quality & Diagnostic Checkpoint",
+                    "True NMF Decomposition",
+                    "Adaptive Peak Selection",
+                    "Fixed Gaussian NNLS",
                     "Dimensionality Reduction",
                     "Visualization",
                     "Miscellaneous Analyses",
@@ -2858,6 +3227,8 @@ class HTMLReportController:
                         target_cat = "Miscellaneous Analyses"
                     elif p_cat == "Time Series":
                         target_cat = "Time Series & Pseudotime"
+                    elif p_cat in ("Alpha Diversity", "Beta Diversity (Wasserstein)"):
+                        target_cat = "Alpha & Beta Diversity"
                     else:
                         target_cat = p_cat
                     selected_standard_plots.append({
@@ -2987,9 +3358,12 @@ class HTMLReportController:
             "Raw Data & QC",
             "Preprocessing",
             "Alignment & Anchors",
-            "Alpha Diversity Analysis",
+            "Alpha & Beta Diversity",
+            "Dataset Quality & Diagnostic Checkpoint",
+            "True NMF Decomposition",
+            "Adaptive Peak Selection",
+            "Fixed Gaussian NNLS",
             "Dimensionality Reduction",
-            "NMF Decomposition",
             "Time Series & Transitions",
             "Miscellaneous Analysis"
         ]
@@ -3002,12 +3376,20 @@ class HTMLReportController:
                 return "Preprocessing"
             if "align" in cat_lower or "anchor" in cat_lower:
                 return "Alignment & Anchors"
-            if "alpha" in cat_lower or "diversity" in cat_lower:
-                return "Alpha Diversity Analysis"
+            if "checkpoint" in cat_lower or "diagnostic" in cat_lower:
+                return "Dataset Quality & Diagnostic Checkpoint"
+            if "alpha" in cat_lower or "beta" in cat_lower or "diversity" in cat_lower:
+                return "Alpha & Beta Diversity"
+            if "true nmf" in cat_lower or "true_nmf" in cat_lower:
+                return "True NMF Decomposition"
+            if "peak" in cat_lower or "consensus" in cat_lower:
+                return "Adaptive Peak Selection"
+            if "nnls" in cat_lower:
+                return "Fixed Gaussian NNLS"
             if "dim" in cat_lower or "reduct" in cat_lower or "viz" in cat_lower:
                 return "Dimensionality Reduction"
             if "nmf" in cat_lower:
-                return "NMF Decomposition"
+                return "True NMF Decomposition"
             if "time" in cat_lower or "pseudo" in cat_lower or "trans" in cat_lower or "markov" in cat_lower:
                 return "Time Series & Transitions"
             if "misc" in cat_lower:
@@ -3017,15 +3399,28 @@ class HTMLReportController:
         def get_target_section(item: Dict[str, Any]) -> str:
             if "section" in item and item["section"]:
                 return normalize_section_name(item["section"])
+            if item.get("target_section"):
+                return normalize_section_name(item["target_section"])
             item_id = item.get("id", "")
             item_type = item.get("type", "")
             item_cat = item.get("category", "")
+            dmode = item.get("decomp_mode")
+            if dmode == "true_nmf":
+                return "True NMF Decomposition"
+            if dmode == "consensus_peaks":
+                return "Adaptive Peak Selection"
+            if dmode == "fixed_nnls":
+                return "Fixed Gaussian NNLS"
+            if item_cat in ("True NMF Decomposition", "Adaptive Peak Selection", "Fixed Gaussian NNLS", "Dataset Quality & Diagnostic Checkpoint", "Alpha & Beta Diversity"):
+                return item_cat
             if item.get("kind") == "nmf_group":
-                return "NMF Decomposition"
+                return normalize_section_name(item.get("target_section", "True NMF Decomposition"))
+            if item_id.startswith("diag_ckpt_"):
+                return "Dataset Quality & Diagnostic Checkpoint"
             if item_id.startswith("sub_recon_") or item_type == "sample_reconstruction":
-                return "NMF Decomposition"
-            if item_id.startswith("sub_alpha_peak_") or item_type == "alpha_peak":
-                return "Alpha Diversity Analysis"
+                return "True NMF Decomposition"
+            if item_id.startswith("sub_alpha_peak_") or item_type in ("alpha_peak", "beta_pcoa", "beta_barycenters"):
+                return "Alpha & Beta Diversity"
             if item_id.startswith("sub_viz_") or item_type in ("PCA", "PLS-DA", "MDS", "t-SNE") or "Dimensionality Reduction" in item_cat:
                 return "Dimensionality Reduction"
             if "Time Series" in item_cat or "Pseudotime" in item_cat or "markov" in item_id:
@@ -3042,10 +3437,13 @@ class HTMLReportController:
 
         for g_idx, grp in enumerate(selected_nmf_groups):
             safe_c = re.sub(r'[^a-zA-Z0-9_]', '_', grp["col_name"])
-            section_items["NMF Decomposition"].append({
+            t_sec = grp.get("target_section", "True NMF Decomposition")
+            if t_sec not in section_items:
+                t_sec = "True NMF Decomposition"
+            section_items[t_sec].append({
                 **grp,
                 "kind": "nmf_group",
-                "id": f"nmf_grp_{safe_c}",
+                "id": f"nmf_grp_{safe_c}_{g_idx}",
                 "safe_c": safe_c,
                 "g_idx": g_idx
             })
@@ -3105,45 +3503,62 @@ class HTMLReportController:
 
         section_items["Miscellaneous Analysis"].sort(key=misc_sort_key)
 
-        # Sort NMF Decomposition:
-        # 1. Standard NMF plots, 2. NMF Group Statistics, 3. Sample Reconstructions, 4. Images
-        def nmf_sort_key(it):
+        # Sort each decomposition section:
+        # 1. Motifs / Heatmap / Recon / Reg Matrix, 2. Group Stats & Enriched Features, 3. Its own Dimensionality Reduction (Scree -> Loadings -> PCA -> PLS -> VIP -> MDS -> t-SNE), 4. Images
+        def decomp_sort_key(it):
             iid = it.get("id", "").lower()
-            if "loadings_heatmap" in iid:
+            itype = (it.get("type") or "").lower()
+            if "motif" in iid and "enriched" not in iid:
                 return (0, 0, iid)
-            if "recon_heatmap" in iid:
+            if "heatmap" in iid:
                 return (0, 1, iid)
-            if "error" in iid:
+            if "recon" in iid and "group" not in itype and it.get("kind") != "nmf_group":
                 return (0, 2, iid)
-            if "basis" in iid:
+            if "reg_matrix" in iid:
                 return (0, 3, iid)
-            if it.get("kind") == "nmf_group":
+            if it.get("kind") == "nmf_group" or "enriched" in iid or "group_recon" in itype:
                 return (1, 0, iid)
-            if "recon" in iid or it.get("type") == "sample_reconstruction":
+            # Dimensionality reduction inside this decomposition section
+            if "scree" in iid or "scree" in itype:
                 return (2, 0, iid)
+            if "loadings" in iid or "loadings" in itype:
+                return (2, 1, iid)
+            if "pca" in iid or "pca" in itype:
+                return (2, 2, iid)
+            if "vip" in iid or "vip" in itype:
+                return (2, 4, iid)
+            if "pls" in iid or "pls" in itype:
+                return (2, 3, iid)
+            if "mds" in iid or "mds" in itype:
+                return (2, 5, iid)
+            if "tsne" in iid or "tsne" in itype:
+                return (2, 6, iid)
             if it.get("kind") == "image":
                 return (3, 0, iid)
             return (4, 0, iid)
 
-        section_items["NMF Decomposition"].sort(key=nmf_sort_key)
+        for dsec in ("True NMF Decomposition", "Adaptive Peak Selection", "Fixed Gaussian NNLS"):
+            section_items[dsec].sort(key=decomp_sort_key)
 
-        # Sort Alpha Diversity:
-        # 1. Table, 2. Curves, 3. Distributions, 4. Peak Detections, 5. Images
+        # Sort Alpha & Beta Diversity:
+        # 1. Alpha Table, 2. Beta Summary, 3. Beta PCoA & Barycenters, 4. Peak Detections, 5. Images
         def alpha_sort_key(it):
             iid = it.get("id", "").lower()
-            if "table" in iid or it.get("alpha_table_data") is not None:
+            if "alpha_div_table" in iid or it.get("alpha_table_data") is not None:
                 return (0, 0, iid)
-            if "curve" in iid:
+            if it.get("beta_summary_data") is not None or "beta_div_summary" in iid:
                 return (1, 0, iid)
-            if "distrib" in iid:
+            if "beta" in iid and "pcoa" in iid:
                 return (2, 0, iid)
+            if "beta" in iid and "bary" in iid:
+                return (2, 1, iid)
             if "alpha_peak" in iid or it.get("type") == "alpha_peak":
                 return (3, 0, iid)
             if it.get("kind") == "image":
                 return (4, 0, iid)
             return (5, 0, iid)
 
-        section_items["Alpha Diversity Analysis"].sort(key=alpha_sort_key)
+        section_items["Alpha & Beta Diversity"].sort(key=alpha_sort_key)
 
         # Sort Time Series & Transitions:
         # 1. Trajectory/pseudotime (first, wide solo)
@@ -3273,6 +3688,8 @@ class HTMLReportController:
                     is_trajectory
                     or it.get("kind") == "nmf_group"
                     or it.get("snr_data") is not None
+                    or it.get("controls_qc_data") is not None
+                    or it.get("beta_summary_data") is not None
                     or it.get("alpha_table_data") is not None
                     or it.get("markov_table_data") is not None
                     or item_id in ("preproc_despike", "preproc_smooth", "preproc_baseline", "raw_electropherograms", "control_electropherograms", "alignment_overlay", "preproc_norm")
@@ -3326,6 +3743,24 @@ class HTMLReportController:
                         {caption_html}
                     </div>
                     """
+                elif it.get("controls_qc_data") is not None:
+                    qc_content = self._format_controls_qc_html(it["controls_qc_data"])
+                    grid_cards_html += f"""
+                    <div class="{card_class}" id="{card_id}">
+                        <h3 class="plot-title">{item_title}</h3>
+                        {qc_content}
+                        {caption_html}
+                    </div>
+                    """
+                elif it.get("beta_summary_data") is not None:
+                    beta_content = self._format_beta_summary_html(it["beta_summary_data"])
+                    grid_cards_html += f"""
+                    <div class="{card_class}" id="{card_id}">
+                        <h3 class="plot-title">{item_title}</h3>
+                        {beta_content}
+                        {caption_html}
+                    </div>
+                    """
                 elif it.get("snr_data") is not None:
                     snr_content = self._format_snr_html(it["snr_data"])
                     grid_cards_html += f"""
@@ -3367,10 +3802,12 @@ class HTMLReportController:
                     plot_key = f"std_{item_id}" if f"std_{item_id}" in divs else f"sub_{item_id}"
                     div_html = divs.get(plot_key, "")
                     extra_style = " style='display: flex; justify-content: center;'" if is_trajectory else ""
+                    interp_html = it.get("interp_html", "")
                     grid_cards_html += f"""
                     <div class="{card_class}" id="{card_id}">
                         <h3 class="plot-title">{item_title}</h3>
                         <div class="plot-container"{extra_style}>{div_html}</div>
+                        {interp_html}
                         {caption_html}
                     </div>
                     """

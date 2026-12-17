@@ -692,10 +692,20 @@ def nmf_group_importance_dashboard_stable(
         pn.Row(pn.pane.Bokeh(jitter_fig), sizing_mode="stretch_width"),
     ])
 
-    return pn.Column(
+    dash_col = pn.Column(
         *layout_items,
         sizing_mode="stretch_width",
     )
+    dash_col._exported_figs = {
+        "mode": active_mode,
+        "feat_label": feat_label,
+        "group_col": group_col,
+        "recon_fig": recon_fig,
+        "sig_fig": sig_fig if active_mode != "true_nmf" else None,
+        "pval_fig": pval_fig if active_mode != "true_nmf" else None,
+        "enrich_fig": enrich_fig,
+    }
+    return dash_col
 
 
 class NMFMetaDashboardController:
@@ -704,6 +714,11 @@ class NMFMetaDashboardController:
         self.centers: np.ndarray | None = None
         self.basis_info: dict | None = None
         self.metadata_df: pd.DataFrame | None = None
+        self.html_plots: list = []
+        self.on_send_to_html = None
+        self.last_dash_figs: dict | None = None
+        self.last_reg_fig = None
+        self.last_reg_mode: str = "fixed_nnls"
 
         self.file_input_meta = pn.widgets.FileInput(accept=".csv,.xlsx", multiple=False)
         self.file_input_nmf = pn.widgets.FileInput(accept=".csv", multiple=False)
@@ -720,7 +735,14 @@ class NMFMetaDashboardController:
         
         self.calc_basis_btn = pn.widgets.Button(name="Calculate Basis Regression Matrix", button_type="warning")
         self.calc_basis_btn.on_click(self._on_calc_basis)
+        self.reg_send_btn = pn.widgets.Button(name="Send Regression Matrix to HTML", button_type="primary", disabled=True, width=230)
+        self.reg_send_btn.on_click(self._on_send_reg_to_html)
+        self.reg_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 8))
         self.basis_reg_container = pn.Column(sizing_mode="stretch_width")
+
+        self.enrich_send_btn = pn.widgets.Button(name="Send Enriched Features & Recon to HTML", button_type="primary", disabled=True, width=270)
+        self.enrich_send_btn.on_click(self._on_send_enrich_to_html)
+        self.enrich_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 8))
         
         self.min_group_size = pn.widgets.IntInput(name="Min Group Size", value=3, start=1)
         self.svg_export = pn.widgets.Checkbox(name="Enable SVG Export Mode", value=False)
@@ -751,11 +773,11 @@ class NMFMetaDashboardController:
             pn.pane.Markdown("**3. Set Parameters & Run Analysis:**", styles={"color": "#555", "margin-top": "10px"}),
             pn.pane.Markdown("*(Important: Make sure the pseudotime range below perfectly matches the ROI used to generate your NMF bases!)*", styles={"color": "darkred", "font-style": "italic", "font-size": "0.9em"}),
             pn.Row(self.roi_lo, self.roi_hi, self.min_group_size, pn.Column("Sample ID:", self.sample_col_select), pn.Column("Category:", self.group_col_select)),
-            pn.Row(self.svg_export, pn.Spacer(width=12), self.run_btn),
+            pn.Row(self.svg_export, pn.Spacer(width=12), self.run_btn, pn.Spacer(width=12), self.enrich_send_btn, self.enrich_send_status),
             self.status,
             self.dashboard_pane,
             pn.layout.Divider(),
-            pn.Row(self.calc_basis_btn),
+            pn.Row(self.calc_basis_btn, pn.Spacer(width=12), self.reg_send_btn, self.reg_send_status),
             self.basis_reg_container,
             sizing_mode="stretch_width"
         )
@@ -865,6 +887,8 @@ class NMFMetaDashboardController:
             p.output_backend = "svg"
             
         self.last_reg_fig = p
+        self.last_reg_mode = reg_mode
+        self.reg_send_btn.disabled = False
         pane = TitledPlotPane(p, title=f"{reg_label} Regression Matrix", sizing_mode="fixed", width=850, height=600)
         self.basis_reg_container.clear()
         self.basis_reg_container.append(pane)
@@ -964,12 +988,81 @@ class NMFMetaDashboardController:
                 basis_info=self.basis_info,
             )
             self.dashboard_pane.append(dash)
+            self.last_dash_figs = getattr(dash, "_exported_figs", None)
+            self.enrich_send_btn.disabled = (self.last_dash_figs is None)
             from common_plot import apply_export_prefix_to_pane, TitledPlotPane
             prefix = getattr(self, "export_prefix", "CE_analysis")
             apply_export_prefix_to_pane(self.dashboard_pane, prefix)
             self.status.object = "Analysis complete."
         except Exception as e:
             self.status.object = f"**Analysis failed:** {e}"
+
+    def _mode_to_section(self, mode_key: str) -> str:
+        if mode_key == "true_nmf":
+            return "True NMF Decomposition"
+        if mode_key == "consensus_peaks":
+            return "Adaptive Peak Selection"
+        return "Fixed Gaussian NNLS"
+
+    def _send_plot_to_html(self, entry: dict, status_pane: pn.pane.Markdown):
+        existing_idx = next((i for i, p in enumerate(self.html_plots) if p.get("id") == entry.get("id")), None)
+        if existing_idx is not None:
+            self.html_plots[existing_idx] = entry
+        else:
+            self.html_plots.append(entry)
+        status_pane.object = f"**Sent '{entry.get('title', 'plot')}' to HTML Report ({entry.get('category', '')}).**"
+        if callable(self.on_send_to_html):
+            try:
+                self.on_send_to_html(entry)
+            except Exception as e:
+                print(f"[NMFMetaDashboardController] Failed to send plot to HTML: {e}")
+
+    def _on_send_enrich_to_html(self, _=None):
+        if not self.last_dash_figs:
+            return
+        import re
+        d = self.last_dash_figs
+        mode_key = d["mode"]
+        sec = self._mode_to_section(mode_key)
+        gcol = str(d["group_col"])
+        safe_g = re.sub(r"[^a-zA-Z0-9_]", "_", gcol)
+        flbl = d["feat_label"]
+        if d.get("recon_fig") is not None:
+            self._send_plot_to_html({
+                "id": f"nmfmeta_{mode_key}_{safe_g}_recon",
+                "type": "nmf_group_recon",
+                "decomp_mode": mode_key,
+                "category": sec,
+                "title": f"Group Reconstruction by {gcol} ({sec})",
+                "figure": d["recon_fig"],
+                "caption": "",
+            }, self.enrich_send_status)
+        if d.get("enrich_fig") is not None:
+            self._send_plot_to_html({
+                "id": f"nmfmeta_{mode_key}_{safe_g}_enriched",
+                "type": "nmf_enriched_features",
+                "decomp_mode": mode_key,
+                "category": sec,
+                "title": f"Enriched {flbl}s by {gcol} ({sec})",
+                "figure": d["enrich_fig"],
+                "caption": "Solid bold = FDR q < 0.05; dashed = nominal p < 0.05; gray = not significant.",
+            }, self.enrich_send_status)
+
+    def _on_send_reg_to_html(self, _=None):
+        if self.last_reg_fig is None:
+            return
+        mode_key = self.last_reg_mode
+        sec = self._mode_to_section(mode_key)
+        flbl = "Peak" if mode_key == "consensus_peaks" else ("Motif" if mode_key == "true_nmf" else "Basis")
+        self._send_plot_to_html({
+            "id": f"nmfmeta_{mode_key}_reg_matrix",
+            "type": "nmf_reg_matrix",
+            "decomp_mode": mode_key,
+            "category": sec,
+            "title": f"{flbl} Regression Matrix ({sec})",
+            "figure": self.last_reg_fig,
+            "caption": "",
+        }, self.reg_send_status)
 
 def build_nmf_meta_section() -> tuple[pn.Column, NMFMetaDashboardController]:
     ctrl = NMFMetaDashboardController()

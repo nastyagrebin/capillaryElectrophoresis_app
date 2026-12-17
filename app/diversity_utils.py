@@ -446,6 +446,12 @@ class DiversityController:
         self.beta_pcoa_pane = TitledPlotPane(default_title="1D Wasserstein PCoA", sizing_mode="stretch_width")
         self.beta_bary_pane = TitledPlotPane(default_title="Wasserstein Barycenters", sizing_mode="stretch_width")
         self.beta_dist_df: Optional[pd.DataFrame] = None
+        self.beta_summary: Optional[dict] = None
+        self.last_beta_pcoa_fig = None
+        self.last_beta_bary_fig = None
+        self.beta_send_btn = pn.widgets.Button(name="Send Beta Diversity Plots & Stats to HTML", button_type="primary", disabled=True, width=290)
+        self.beta_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 8))
+        self.beta_send_btn.on_click(self._on_send_beta_to_html)
         self.beta_csv_download = pn.widgets.FileDownload(
             label="Download Wasserstein Distance Matrix CSV", filename="wasserstein_beta_diversity.csv",
             button_type="primary", embed=False, auto=False, callback=self._beta_csv_bytes, disabled=True
@@ -477,7 +483,7 @@ class DiversityController:
             pn.Row(self.beta_sample_col, self.beta_group_col, self.beta_strata_col, self.beta_p_order, self.beta_run_btn),
             self.beta_status,
             pn.Row(self.beta_pcoa_pane, self.beta_bary_pane, sizing_mode="stretch_width"),
-            self.beta_csv_download,
+            pn.Row(self.beta_csv_download, pn.Spacer(width=12), self.beta_send_btn, self.beta_send_status),
             pn.layout.Divider(),
             pn.pane.Markdown("### Detected Peaks"),
             self.plots_column,
@@ -903,6 +909,7 @@ class DiversityController:
             group_labels = None
             strata_labels = None
             perm_summary = ""
+            perm_res_dict = None
             if self.beta_meta_df is not None and self.beta_group_col.value != "None" and self.beta_sample_col.value:
                 scol = self.beta_sample_col.value
                 gcol = self.beta_group_col.value
@@ -921,6 +928,7 @@ class DiversityController:
                     g_sub = [group_labels[i] for i in valid_idx]
                     st_sub = [strata_labels[i] for i in valid_idx] if strata_labels is not None else None
                     res = cet.permanova(D_sub, g_sub, n_perm=499, strata=st_sub)
+                    perm_res_dict = dict(res)
                     st_txt = f" (stratified by {stcol})" if st_sub is not None else ""
                     perm_summary = (
                         f" | **PERMANOVA{st_txt}:** pseudo-F = `{res['pseudo_F']:.3f}`, "
@@ -1030,10 +1038,48 @@ class DiversityController:
             p_bary.xgrid.grid_line_color = None
             p_bary.ygrid.grid_line_color = None
             self.beta_bary_pane.object = p_bary
+            self.last_beta_pcoa_fig = p_pcoa
+            self.last_beta_bary_fig = p_bary
+            self.beta_summary = {
+                "p_order": p_ord,
+                "n_samples": len(names),
+                "roi": roi,
+                "group_col": self.beta_group_col.value if self.beta_group_col.value != "None" else None,
+                "strata_col": self.beta_strata_col.value if self.beta_strata_col.value != "None" else None,
+                "permanova": perm_res_dict,
+                "pcoa_var_exp": (v1, v2),
+            }
+            self.beta_send_btn.disabled = False
 
             self.beta_status.object = ok(f"Computed {len(names)}x{len(names)} W{p_ord} distance matrix & barycenters.{perm_summary}")
         except Exception as e:
             self.beta_status.object = warn(f"Wasserstein beta diversity failed: {e}")
+
+    def _on_send_beta_to_html(self, _=None):
+        if self.last_beta_pcoa_fig is None and self.last_beta_bary_fig is None:
+            return
+        gcol = (self.beta_summary or {}).get("group_col") or "all"
+        import re
+        safe_g = re.sub(r"[^a-zA-Z0-9_]", "_", str(gcol))
+        p_ord = (self.beta_summary or {}).get("p_order", 1)
+        if self.last_beta_pcoa_fig is not None:
+            self._send_plot_to_html({
+                "id": f"beta_w{p_ord}_pcoa_{safe_g}",
+                "type": "beta_pcoa",
+                "category": "Alpha & Beta Diversity",
+                "title": f"1D Wasserstein (W{p_ord}) Beta Diversity PCoA ({gcol})",
+                "figure": self.last_beta_pcoa_fig,
+                "caption": "",
+            }, self.beta_send_status)
+        if self.last_beta_bary_fig is not None:
+            self._send_plot_to_html({
+                "id": f"beta_w{p_ord}_barycenters_{safe_g}",
+                "type": "beta_barycenters",
+                "category": "Alpha & Beta Diversity",
+                "title": f"Wasserstein Barycenters ({gcol})",
+                "figure": self.last_beta_bary_fig,
+                "caption": "",
+            }, self.beta_send_status)
 
     def _beta_csv_bytes(self):
         if self.beta_dist_df is None or self.beta_dist_df.empty:

@@ -255,9 +255,13 @@ Each plot generates an interactive Bokeh scatter, an automated plain-English bio
     "HTML Export": """
 ### HTML Export Guide
 
-**What this tab does:** Compiles your selected standard plots, NMF group stats, diversity tables, custom figures, and session parameters into a standalone interactive HTML report.
+**What this tab does:** Compiles your selected standard plots, Controls QC table, Alpha & Beta Diversity, automatic Diagnostic Checkpoint, separate decomposition sections (with per-method Dimensionality Reduction), and session parameters into a standalone interactive HTML report.
 
-#### Key Features
+#### V3 Report Structure & Features
+- **Raw Data & QC:** Now includes an optional **Controls QC Drift Table** (RT Drift, FWHM, Total AUC, Est. SNR).
+- **Alpha & Beta Diversity:** Includes the Alpha Diversity table, Peak Detection plots, **1D Wasserstein PCoA**, **Wasserstein Barycenters**, and the **PERMANOVA** summary card.
+- **Dataset Quality & Diagnostic Checkpoint:** Single one-click checkbox right after Alpha Diversity that automatically embeds the core diagnostic plots alongside their plain-English biologist interpretation cards.
+- **Separate Decomposition Sections:** **True NMF Decomposition**, **Adaptive Peak Selection**, and **Fixed Gaussian NNLS** each appear as their own selectable section—complete with their own Motifs/Heatmap/Reconstructions, Group Stats/Enriched Features, and **their own Dimensionality Reduction** plots (PCA, PLS-DA, VIP, MDS, t-SNE).
 - **PNG / SVG Export Toggle:** Located at the top of the exported HTML report.
   - **PNG (default):** Downloads crisp 2x high-DPI raster images.
   - **SVG:** Downloads true editable vector graphics (no embedded bitmap) that can be ungrouped and restyled in Adobe Illustrator or PowerPoint.

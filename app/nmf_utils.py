@@ -121,6 +121,24 @@ class NMFController:
         self.heatmap_pane = TitledPlotPane(sizing_mode="stretch_width")
         self.H_motifs = None
         self.motif_grid = None
+        self.last_recon_fig = None
+        self.last_motifs_fig = None
+        self.last_heatmap_fig = None
+        self.results_by_mode: Dict[str, Dict[str, Any]] = {}
+        self.html_plots: list = []
+        self.on_send_to_html = None
+
+        self.recon_send_btn = pn.widgets.Button(name="Send Reconstruction to HTML", button_type="primary", disabled=True, width=210)
+        self.recon_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 8))
+        self.recon_send_btn.on_click(self._on_send_recon_to_html)
+
+        self.motifs_send_btn = pn.widgets.Button(name="Send Motifs to HTML", button_type="primary", disabled=True, width=180, visible=False)
+        self.motifs_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 8))
+        self.motifs_send_btn.on_click(self._on_send_motifs_to_html)
+
+        self.heatmap_send_btn = pn.widgets.Button(name="Send Heatmap to HTML", button_type="primary", disabled=True, width=180)
+        self.heatmap_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 8))
+        self.heatmap_send_btn.on_click(self._on_send_heatmap_to_html)
 
         # ---------- Export ----------
         self.csv_name = pn.widgets.TextInput(name="Loadings CSV filename", value="nmf_loadings.csv", width=240)
@@ -168,11 +186,13 @@ class NMFController:
             pn.Row(self.l2_input, pn.Spacer(width=10), self.roi_lo, pn.Spacer(width=10), self.roi_hi, pn.Spacer(width=10), self.sample_select, pn.Spacer(width=10), self.asinh_toggle),
             pn.Row(self.preview_btn, pn.Spacer(width=12), self.calc_btn),
             self.recon_pane,
-            self.motif_stagger,
+            pn.Row(self.recon_send_btn, self.recon_send_status),
+            pn.Row(self.motif_stagger, pn.Spacer(width=12), self.motifs_send_btn, self.motifs_send_status),
             self.motifs_pane,
             pn.layout.Divider(),
             pn.pane.Markdown("### Decomposition loadings heatmap"),
             self.heatmap_pane,
+            pn.Row(self.heatmap_send_btn, self.heatmap_send_status),
             pn.Row(self.csv_name, pn.Spacer(width=10), self.csv_download, pn.Spacer(width=10), self.basis_json_download),
             self.status,
             sizing_mode="stretch_width",
@@ -363,9 +383,13 @@ class NMFController:
             p.legend.click_policy = "hide"
             p.add_layout(p.legend[0], "right")
         self.motif_stagger.visible = True
+        self.motifs_send_btn.visible = True
+        self.motifs_send_btn.disabled = False
         self.motifs_pane.object = p
         self.motifs_pane.visible = True
         self.last_motifs_fig = p
+        if "true_nmf" in self.results_by_mode:
+            self.results_by_mode["true_nmf"]["motifs_fig"] = p
 
     def _on_preview(self, _=None):
         if self.pseudotimes_df is None or self.norm_df is None or self.sample_select.value is None:
@@ -399,6 +423,10 @@ class NMFController:
             except Exception: pass
             self.recon_pane.object = fig
             self.last_recon_fig = fig
+            self.recon_send_btn.disabled = False
+            mode_key = (self.basis_info or {}).get("mode", "fixed_nnls")
+            if mode_key in self.results_by_mode:
+                self.results_by_mode[mode_key]["recon_fig"] = fig
             from common_plot import apply_export_prefix_to_pane
             prefix = getattr(self, "export_prefix", "CE_analysis")
             apply_export_prefix_to_pane(self.recon_pane, prefix)
@@ -436,6 +464,9 @@ class NMFController:
             else:
                 self.motifs_pane.visible = False
                 self.motif_stagger.visible = False
+                self.motifs_send_btn.visible = False
+                self.motifs_send_btn.disabled = True
+                self.last_motifs_fig = None
 
             from common_plot import get_continuous_palette
             cmap = get_continuous_palette(256)
@@ -447,6 +478,20 @@ class NMFController:
             except Exception: pass
             self.heatmap_pane.object = fig
             self.last_heatmap_fig = fig
+            self.heatmap_send_btn.disabled = False
+
+            mode_key = (self.basis_info or {}).get("mode", "fixed_nnls")
+            self.results_by_mode[mode_key] = {
+                "mode": mode_key,
+                "H_df": H_df.copy(),
+                "centers": centers.copy() if centers is not None else None,
+                "roi": (float(self.roi_lo.value), float(self.roi_hi.value)),
+                "basis_info": dict(self.basis_info) if isinstance(self.basis_info, dict) else None,
+                "heatmap_fig": fig,
+                "motifs_fig": self.last_motifs_fig if mode_key == "true_nmf" else None,
+                "recon_fig": self.last_recon_fig,
+                "desc": desc_str,
+            }
             from common_plot import apply_export_prefix_to_pane
             prefix = getattr(self, "export_prefix", "CE_analysis")
             apply_export_prefix_to_pane(self.heatmap_pane, prefix)
@@ -472,6 +517,73 @@ class NMFController:
         if self.H_df is None or self.H_df.empty:
             return io.BytesIO(b"")
         bio = io.BytesIO(); self.H_df.to_csv(bio); bio.seek(0); return bio
+
+    def _mode_to_section(self, mode_key: str) -> str:
+        if mode_key == "true_nmf":
+            return "True NMF Decomposition"
+        if mode_key == "consensus_peaks":
+            return "Adaptive Peak Selection"
+        return "Fixed Gaussian NNLS"
+
+    def _send_plot_to_html(self, entry: dict, status_pane: pn.pane.Markdown):
+        existing_idx = next((i for i, p in enumerate(self.html_plots) if p.get("id") == entry.get("id")), None)
+        if existing_idx is not None:
+            self.html_plots[existing_idx] = entry
+        else:
+            self.html_plots.append(entry)
+        status_pane.object = f"**Sent '{entry.get('title', 'plot')}' to HTML Report ({entry.get('category', '')}).**"
+        if callable(self.on_send_to_html):
+            try:
+                self.on_send_to_html(entry)
+            except Exception as e:
+                print(f"[NMFController] Failed to send plot to HTML: {e}")
+
+    def _on_send_recon_to_html(self, _=None):
+        if self.last_recon_fig is None:
+            return
+        mode_key = (self.basis_info or {}).get("mode", "fixed_nnls")
+        sname = str(self.sample_select.value or "sample")
+        safe_s = re.sub(r"[^a-zA-Z0-9_]", "_", sname)
+        entry = {
+            "id": f"nmf_{mode_key}_recon_{safe_s}",
+            "type": "sample_reconstruction",
+            "decomp_mode": mode_key,
+            "category": self._mode_to_section(mode_key),
+            "title": f"Sample Reconstruction: {sname} ({mode_key})",
+            "figure": self.last_recon_fig,
+            "caption": "",
+        }
+        self._send_plot_to_html(entry, self.recon_send_status)
+
+    def _on_send_motifs_to_html(self, _=None):
+        if self.last_motifs_fig is None:
+            return
+        entry = {
+            "id": "nmf_true_nmf_motifs_waveforms",
+            "type": "nmf_motifs",
+            "decomp_mode": "true_nmf",
+            "category": "True NMF Decomposition",
+            "title": "Learned NMF / MCR-ALS Spectral Motifs (H)",
+            "figure": self.last_motifs_fig,
+            "caption": "",
+        }
+        self._send_plot_to_html(entry, self.motifs_send_status)
+
+    def _on_send_heatmap_to_html(self, _=None):
+        if self.last_heatmap_fig is None:
+            return
+        mode_key = (self.basis_info or {}).get("mode", "fixed_nnls")
+        sec = self._mode_to_section(mode_key)
+        entry = {
+            "id": f"nmf_{mode_key}_loadings_heatmap",
+            "type": "nmf_heatmap",
+            "decomp_mode": mode_key,
+            "category": sec,
+            "title": f"{sec} — Loadings Heatmap",
+            "figure": self.last_heatmap_fig,
+            "caption": "",
+        }
+        self._send_plot_to_html(entry, self.heatmap_send_status)
 
     def _basis_json_bytes(self):
         if not self.basis_info:

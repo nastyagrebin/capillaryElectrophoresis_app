@@ -1064,6 +1064,7 @@ def _refresh_control_qc():
     try:
         import CEtools as cet
         qc_df = cet.compute_controls_qc_summary(state.control_converted_by_sample)
+        state.control_qc_df = qc_df.copy()
         control_qc_table.value = qc_df
         control_qc_table.visible = not qc_df.empty
         if not qc_df.empty:
@@ -1548,6 +1549,8 @@ misc_ctrl.on_send_to_html = html_report_ctrl.add_pipeline_plot
 viz_ctrl.on_send_to_html = html_report_ctrl.add_pipeline_plot
 diversity_ctrl.on_send_to_html = html_report_ctrl.add_pipeline_plot
 timeseries_ctrl.on_send_to_html = html_report_ctrl.add_pipeline_plot
+nmf_ctrl.on_send_to_html = html_report_ctrl.add_pipeline_plot
+nmf_meta_ctrl.on_send_to_html = html_report_ctrl.add_pipeline_plot
 
 TABS = pn.Tabs(
     ("Upload", upload_tab),

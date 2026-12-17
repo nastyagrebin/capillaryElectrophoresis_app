@@ -122,6 +122,12 @@ class VizController:
         self.last_pls_fig = None
         self.pls_send_btn.on_click(self._on_send_pls_to_html)
 
+        self.vip_caption = pn.widgets.TextInput(placeholder="Optional caption...", value="", width=250)
+        self.vip_send_btn = pn.widgets.Button(name="Send VIP to HTML", button_type="primary", disabled=True, width=140)
+        self.vip_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 10))
+        self.last_vip_fig = None
+        self.vip_send_btn.on_click(self._on_send_vip_to_html)
+
         self.scree_caption = pn.widgets.TextInput(placeholder="Optional caption...", value="", width=250)
         self.scree_send_btn = pn.widgets.Button(name="Send to HTML", button_type="primary", disabled=True, width=120)
         self.scree_send_status = pn.pane.Markdown("", margin=(5, 0, 0, 10))
@@ -213,6 +219,7 @@ class VizController:
             self.pls_cv_md,
             self.pls_pane,
             self.pls_vip_pane,
+            pn.Row(self.vip_caption, self.vip_send_btn, self.vip_send_status),
             pn.pane.Markdown("#### PCA scree & PC loadings"),
             pn.Row(self.scree_caption, self.scree_send_btn, self.scree_send_status),
             self.pca_scree_pane,
@@ -630,6 +637,8 @@ class VizController:
                 # PLS-DA (V3: Cross-Validated with R2Y, Q2, Permutation p-value, and VIP profile)
                 self.pls_cv_md.object = ""
                 self.pls_vip_pane.visible = False
+                self.last_vip_fig = None
+                self.vip_send_btn.disabled = True
                 unique_valid = [c for c in unique if c != "NA"]
                 if len(unique_valid) >= 2:
                     valid_mask = np.array([c != "NA" for c in cats], dtype=bool)
@@ -710,6 +719,8 @@ class VizController:
                             vip_fig.hover.tooltips = [("Feature", "@feature"), ("VIP", "@vip{0.000}")]
                             self.pls_vip_pane.object = vip_fig
                             self.pls_vip_pane.visible = True
+                            self.last_vip_fig = vip_fig
+                            self.vip_send_btn.disabled = False
 
             else:
                 vals = []
@@ -936,6 +947,16 @@ class VizController:
             self.tsne_send_btn.disabled = True
             self.status.object = warn(f"t-SNE failed: {e}")
 
+    def _detect_decomp_section(self) -> tuple[str, str]:
+        if self.H_df is None or self.H_df.empty:
+            return "general", "Dimensionality Reduction"
+        cols = [str(c) for c in self.H_df.columns]
+        if cols and all(c.startswith("motif_") for c in cols):
+            return "true_nmf", "True NMF Decomposition"
+        if cols and all(c.startswith("peak_") for c in cols):
+            return "consensus_peaks", "Adaptive Peak Selection"
+        return "fixed_nnls", "Fixed Gaussian NNLS"
+
     def _send_plot_to_html(self, entry: dict, status_pane: pn.pane.Markdown):
         existing_idx = None
         for i, p in enumerate(self.html_plots):
@@ -947,7 +968,7 @@ class VizController:
         else:
             self.html_plots.append(entry)
 
-        status_pane.object = f"**Sent '{entry.get('title', 'plot')}' to HTML Report export.**"
+        status_pane.object = f"**Sent '{entry.get('title', 'plot')}' to HTML Report ({entry.get('category', 'Dimensionality Reduction')}).**"
         if callable(self.on_send_to_html):
             try:
                 self.on_send_to_html(entry)
@@ -965,6 +986,7 @@ class VizController:
         fig.sizing_mode = None
         fig.width = None
         fig.height = None
+        mode_key, sec_name = self._detect_decomp_section()
         pcx = int(self.pca_x.value)
         pcy = int(self.pca_y.value)
         cvar = str(self.div_metric_select.value) if self.color_source.value == "diversity metric" else str(self.meta_col_select.value or "")
@@ -972,9 +994,10 @@ class VizController:
         safe_cvar = re.sub(r'[^a-zA-Z0-9_]', '_', cvar) if (cvar and cvar != "None") else "none"
         title = f"PCA_PC{pcx}{pcy}{c_suffix}"
         entry = {
-            "id": f"viz_pca_pc{pcx}_pc{pcy}_{safe_cvar}",
+            "id": f"viz_{mode_key}_pca_pc{pcx}_pc{pcy}_{safe_cvar}",
             "type": "viz_pca",
-            "category": "Dimensionality Reduction",
+            "decomp_mode": mode_key,
+            "category": sec_name,
             "title": title,
             "figure": fig,
             "caption": self.pca_caption.value.strip() if self.pca_caption.value else ""
@@ -992,6 +1015,7 @@ class VizController:
         fig.sizing_mode = None
         fig.width = None
         fig.height = None
+        mode_key, sec_name = self._detect_decomp_section()
         lv_x = int(self.pls_x.value)
         lv_y = int(self.pls_y.value)
         cvar = str(self.div_metric_select.value) if self.color_source.value == "diversity metric" else str(self.meta_col_select.value or "")
@@ -999,22 +1023,42 @@ class VizController:
         safe_cvar = re.sub(r'[^a-zA-Z0-9_]', '_', cvar) if (cvar and cvar != "None") else "none"
         title = f"PLS_LV{lv_x}{lv_y}{c_suffix}"
         entry = {
-            "id": f"viz_pls_lv{lv_x}_lv{lv_y}_{safe_cvar}",
+            "id": f"viz_{mode_key}_pls_lv{lv_x}_lv{lv_y}_{safe_cvar}",
             "type": "viz_pls",
-            "category": "Dimensionality Reduction",
+            "decomp_mode": mode_key,
+            "category": sec_name,
             "title": title,
             "figure": fig,
             "caption": self.pls_caption.value.strip() if self.pls_caption.value else ""
         }
         self._send_plot_to_html(entry, self.pls_send_status)
 
+    def _on_send_vip_to_html(self, _=None):
+        if self.last_vip_fig is None:
+            return
+        mode_key, sec_name = self._detect_decomp_section()
+        cvar = str(self.meta_col_select.value or "group")
+        safe_cvar = re.sub(r'[^a-zA-Z0-9_]', '_', cvar)
+        entry = {
+            "id": f"viz_{mode_key}_pls_vip_{safe_cvar}",
+            "type": "viz_pls_vip",
+            "decomp_mode": mode_key,
+            "category": sec_name,
+            "title": f"PLS-DA VIP Profile ({cvar})",
+            "figure": self.last_vip_fig,
+            "caption": self.vip_caption.value.strip() if self.vip_caption.value else ""
+        }
+        self._send_plot_to_html(entry, self.vip_send_status)
+
     def _on_send_scree_to_html(self, _=None):
         if self.last_scree_fig is None:
             return
+        mode_key, sec_name = self._detect_decomp_section()
         entry = {
-            "id": "viz_scree_plot",
+            "id": f"viz_{mode_key}_scree_plot",
             "type": "viz_scree",
-            "category": "Dimensionality Reduction",
+            "decomp_mode": mode_key,
+            "category": sec_name,
             "title": "PCA Scree Plot (Explained Variance)",
             "figure": self.last_scree_fig,
             "caption": self.scree_caption.value.strip() if self.scree_caption.value else ""
@@ -1024,11 +1068,13 @@ class VizController:
     def _on_send_loadings_to_html(self, _=None):
         if self.last_loadings_fig is None:
             return
+        mode_key, sec_name = self._detect_decomp_section()
         pc = int(self.pca_x.value)
         entry = {
-            "id": f"viz_loadings_pc{pc}",
+            "id": f"viz_{mode_key}_loadings_pc{pc}",
             "type": "viz_loadings",
-            "category": "Dimensionality Reduction",
+            "decomp_mode": mode_key,
+            "category": sec_name,
             "title": f"PC Loadings (PC{pc})",
             "figure": self.last_loadings_fig,
             "caption": self.loadings_caption.value.strip() if self.loadings_caption.value else ""
@@ -1046,15 +1092,17 @@ class VizController:
         fig.sizing_mode = None
         fig.width = None
         fig.height = None
+        mode_key, sec_name = self._detect_decomp_section()
         metric = str(self.mds_metric.value)
         cvar = str(self.div_metric_select.value) if self.color_source.value == "diversity metric" else str(self.meta_col_select.value or "")
         c_suffix = f"_coloredBy{cvar}" if cvar and cvar != "None" else ""
         safe_cvar = re.sub(r'[^a-zA-Z0-9_]', '_', cvar) if (cvar and cvar != "None") else "none"
         title = f"MDS_2D{c_suffix}"
         entry = {
-            "id": f"viz_mds_{metric}_{safe_cvar}",
+            "id": f"viz_{mode_key}_mds_{metric}_{safe_cvar}",
             "type": "viz_mds",
-            "category": "Dimensionality Reduction",
+            "decomp_mode": mode_key,
+            "category": sec_name,
             "title": title,
             "figure": fig,
             "caption": self.mds_caption.value.strip() if self.mds_caption.value else ""
@@ -1072,6 +1120,7 @@ class VizController:
         fig.sizing_mode = None
         fig.width = None
         fig.height = None
+        mode_key, sec_name = self._detect_decomp_section()
         metric = str(self.tsne_metric.value)
         perp = float(self.tsne_perp.value)
         cvar = str(self.div_metric_select.value) if self.color_source.value == "diversity metric" else str(self.meta_col_select.value or "")
@@ -1079,9 +1128,10 @@ class VizController:
         safe_cvar = re.sub(r'[^a-zA-Z0-9_]', '_', cvar) if (cvar and cvar != "None") else "none"
         title = f"tSNE_2D{c_suffix}"
         entry = {
-            "id": f"viz_tsne_{metric}_{int(perp)}_{safe_cvar}",
+            "id": f"viz_{mode_key}_tsne_{metric}_{int(perp)}_{safe_cvar}",
             "type": "viz_tsne",
-            "category": "Dimensionality Reduction",
+            "decomp_mode": mode_key,
+            "category": sec_name,
             "title": title,
             "figure": fig,
             "caption": self.tsne_caption.value.strip() if self.tsne_caption.value else ""
