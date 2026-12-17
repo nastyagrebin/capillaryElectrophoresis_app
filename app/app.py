@@ -1545,6 +1545,9 @@ def _diversity_updated_callback(div_df: pd.DataFrame):
         d_log["Legacy Edge SG Window"] = int(diversity_ctrl.edge_smooth.value)
     if getattr(diversity_ctrl.baseline_window, "value", 0.0) and float(diversity_ctrl.baseline_window.value) > 0:
         d_log["Legacy Sliding Baseline (t)"] = float(diversity_ctrl.baseline_window.value)
+    d_excl = list(getattr(getattr(diversity_ctrl, "exclude_group", None), "value", []) or [])
+    if d_excl:
+        d_log["Excluded Samples"] = f"{len(d_excl)} ({', '.join(d_excl[:5])}{'...' if len(d_excl) > 5 else ''})"
     state.session_log["Alpha Diversity"] = d_log
     viz_ctrl.set_diversity(div_df)
 

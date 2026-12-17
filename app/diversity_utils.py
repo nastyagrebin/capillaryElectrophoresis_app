@@ -403,6 +403,7 @@ class DiversityController:
         self.asinh_toggle = pn.widgets.Checkbox(name="Use asinh transform for plots", value=True)
         self.show_peak_plots = pn.widgets.Checkbox(name="Show peak visualization plots", value=True)
         self.svg_export = pn.widgets.Checkbox(name="SVG Export Mode (slower)", value=False)
+        self.exclude_group = pn.widgets.CheckBoxGroup(name="Samples to Exclude", options=[], value=[], inline=True)
         self.compute_btn = pn.widgets.Button(name="Compute alpha diversity", button_type="primary", disabled=True)
         self.status = pn.pane.Markdown("", sizing_mode="stretch_width")
 
@@ -468,6 +469,13 @@ class DiversityController:
             ),
             pn.pane.Markdown("**Upload Pre-Aligned Data (Optional):**", styles={"color":"#555", "margin-top": "10px"}),
             pn.Row(self.aligned_file),
+            pn.Card(
+                pn.pane.Markdown("Check samples to **exclude** from Alpha & Beta Diversity:"),
+                self.exclude_group,
+                title="Sample Management — Exclude Samples",
+                collapsed=True,
+                sizing_mode="stretch_width",
+            ),
             pn.Row(self.value_kind, pn.Spacer(width=12), self.area_transform),
             pn.Row(self.prominence, pn.Spacer(width=12), self.prom_mode, pn.Spacer(width=12), self.roi_lo, pn.Spacer(width=12), self.roi_hi),
             pn.Row(self.distance, pn.Spacer(width=12), self.width, pn.Spacer(width=12), self.edge_smooth, pn.Spacer(width=12), self.baseline_window),
@@ -548,6 +556,8 @@ class DiversityController:
         self.norm_df = norm_df.copy()
         self.rows_are_traces = bool(rows_are_traces)
         self.samples = list(map(str, (pseudotimes_df.index if rows_are_traces else pseudotimes_df.columns).astype(str)))
+        self.exclude_group.options = list(self.samples)
+        self.exclude_group.value = []
         self.compute_btn.disabled = not bool(self.samples)
         self.beta_run_btn.disabled = not bool(self.samples)
 
@@ -575,28 +585,32 @@ class DiversityController:
     # -------- Internals --------
     def _gather_samples(self) -> Tuple[List[str], List[Tuple[np.ndarray, np.ndarray]]]:
         """
-        Returns (sample_names, list_of_(x,y)) using stored orientation.
+        Returns (sample_names, list_of_(x,y)) using stored orientation, excluding any samples checked in exclude_group.
         """
         assert self.pseudotimes_df is not None and self.norm_df is not None
         P = self.pseudotimes_df
         Y = self.norm_df
+        excluded = set(str(s) for s in (self.exclude_group.value or []))
 
         if self.rows_are_traces:
             # rows=samples, columns=timepoints
-            names = [str(i) for i in P.index]
+            names = [str(i) for i in P.index if str(i) not in excluded]
             out: List[Tuple[np.ndarray, np.ndarray]] = []
             for s in P.index:
+                if str(s) in excluded:
+                    continue
                 x = P.loc[s].to_numpy(dtype=float)
                 y = Y.loc[s].to_numpy(dtype=float)
-                # ensure strictly increasing x — if not, sort by x
                 order = np.argsort(x)
                 x = x[order]; y = y[order]
                 out.append((x, y))
         else:
             # columns=samples, rows=timepoints
-            names = [str(c) for c in P.columns]
+            names = [str(c) for c in P.columns if str(c) not in excluded]
             out = []
             for s in P.columns:
+                if str(s) in excluded:
+                    continue
                 x = P[s].to_numpy(dtype=float)
                 y = Y[s].to_numpy(dtype=float)
                 order = np.argsort(x)
@@ -634,6 +648,9 @@ class DiversityController:
 
             # Prepare samples
             names, raw_XY = self._gather_samples()
+            if not names:
+                self.status.object = warn("All samples are excluded! Uncheck at least one sample to compute diversity.")
+                return
             
             # Zero out negative values before peak finding
             XY = []
@@ -928,8 +945,18 @@ class DiversityController:
             from matplotlib.figure import Figure
 
             roi = (float(self.roi_lo.value), float(self.roi_hi.value))
+            excluded = set(str(s) for s in (self.exclude_group.value or []))
+            if self.rows_are_traces:
+                keep = [i for i in self.pseudotimes_df.index if str(i) not in excluded]
+                P_sub, Y_sub = self.pseudotimes_df.loc[keep], self.norm_df.loc[keep]
+            else:
+                keep = [c for c in self.pseudotimes_df.columns if str(c) not in excluded]
+                P_sub, Y_sub = self.pseudotimes_df[keep], self.norm_df[keep]
+            if len(keep) < 2:
+                self.beta_status.object = warn("Need at least 2 non-excluded samples to compute beta diversity.")
+                return
             grid, X, names = cet.traces_to_common_grid(
-                self.pseudotimes_df, self.norm_df, mask_range=roi, grid_size=400, rows_are_traces=self.rows_are_traces
+                P_sub, Y_sub, mask_range=roi, grid_size=400, rows_are_traces=self.rows_are_traces
             )
             p_ord = int(self.beta_p_order.value)
             D = cet.pairwise_wasserstein_1d(grid, X, p=p_ord)
